@@ -53,6 +53,13 @@
   // =====================================================================
   //  USUÁRIOS
   // =====================================================================
+  // Rotinas que o administrador libera por usuário (profiles.permissoes). O administrador já enxerga todas.
+  const ROTINAS_USUARIO = [["canhotos", "Canhotos de entrega (consulta por NF)"]];
+  const ROLES = ["vendedor", "supervisor", "financeiro", "admin"];
+  const rotinasMarcadas = (raiz) => [...raiz.querySelectorAll("[data-rotina]")].filter((c) => c.checked).map((c) => c.dataset.rotina);
+  const caixasRotinas = (marcadas) => ROTINAS_USUARIO.map(([id, nome]) => `<label style="display:inline-flex;align-items:center;gap:6px;margin-right:14px;font-weight:400"><input type="checkbox" data-rotina="${id}" ${marcadas.includes(id) ? "checked" : ""}> ${esc(nome)}</label>`).join("");
+  const erroAcesso = (m) => /admin_definir_acesso|schema cache|does not exist|profiles_role_check/i.test(m) ? "Para usar o perfil Financeiro e as rotinas liberadas, execute antes o arquivo schema_canhotos.sql no Supabase." : m;
+
   let users = [];
   async function loadUsers() {
     const { data, error } = await sb.from("profiles").select("*").order("role").order("nome");
@@ -71,13 +78,14 @@
             <div class="field"><label>Nome *</label><input type="text" id="uNome" required></div>
             <div class="field"><label>Senha *</label><input type="text" id="uSenha" required placeholder="mín. 4 caracteres"></div>
             <div class="field"><label>Perfil *</label>
-              <select id="uRole"><option value="vendedor">Vendedor</option><option value="supervisor">Supervisor</option><option value="admin">Administrador</option></select></div>
+              <select id="uRole">${ROLES.map((r) => `<option value="${r}">${ROLE_LABEL[r]}</option>`).join("")}</select></div>
             <div class="field"><label>Cód. vendedor</label><input type="number" id="uVend" placeholder="da planilha"></div>
             <div class="field"><label>Cód. supervisor</label><input type="number" id="uSup" placeholder="da planilha"></div>
           </div>
+          <div class="field" id="uRotinas"><label>Rotinas liberadas</label><div>${caixasRotinas([])}</div></div>
           <div id="uMsg"></div>
           <button class="btn" type="submit">Criar usuário</button>
-          <span class="muted" style="font-size:13px;margin-left:10px">Vendedor precisa do <b>cód. vendedor</b>; supervisor precisa do <b>cód. supervisor</b> (veja a aba "Equipe na base").</span>
+          <span class="muted" style="font-size:13px;margin-left:10px">Vendedor precisa do <b>cód. vendedor</b>; supervisor precisa do <b>cód. supervisor</b> (veja a aba "Equipe na base"). <b>Financeiro</b> não vê as telas de venda: só as rotinas marcadas.</span>
         </form>
       </div>
 
@@ -87,7 +95,7 @@
           <input type="search" id="uFilter" placeholder="Filtrar…" style="max-width:240px">
         </div>
         <div class="table-wrap"><table>
-          <thead><tr><th>Nome</th><th>Login</th><th>Perfil</th><th class="num">Cód. vend.</th><th class="num">Cód. sup.</th><th>Ações</th></tr></thead>
+          <thead><tr><th>Nome</th><th>Login</th><th>Perfil</th><th class="num">Cód. vend.</th><th class="num">Cód. sup.</th><th>Rotinas liberadas</th><th>Ações</th></tr></thead>
           <tbody id="uBody"></tbody>
         </table></div>
       </div>`;
@@ -103,13 +111,26 @@
       };
       if (role === "vendedor" && payload.p_cod_vendedor == null) return showMsg(el("uMsg"), "Informe o código do vendedor.", "err");
       if (role === "supervisor" && payload.p_cod_supervisor == null) return showMsg(el("uMsg"), "Informe o código do supervisor.", "err");
-      const { error } = await sb.rpc("admin_criar_usuario", payload);
+      const rotinas = rotinasMarcadas(e.target);
+      const fin = role === "financeiro";
+      if (fin) { payload.p_role = "vendedor"; payload.p_cod_vendedor = null; payload.p_cod_supervisor = null; }   // nasce sem carteira e vira Financeiro logo abaixo
+      const { data: novoId, error } = await sb.rpc("admin_criar_usuario", payload);
       if (error) return showMsg(el("uMsg"), error.message, "err");
+      if (fin || rotinas.length) {
+        const { error: e2 } = await sb.rpc("admin_definir_acesso", { p_user_id: novoId, p_role: role, p_permissoes: rotinas, p_nome: null });
+        if (e2) { loadUsers(); return showMsg(el("uMsg"), `Usuário ${payload.p_login} criado, mas sem o perfil/rotinas escolhidos: ${erroAcesso(e2.message)}`, "err"); }
+      }
       toast(`Usuário ${payload.p_login} criado.`);
       e.target.reset();
       loadUsers();
     });
     el("uFilter").addEventListener("input", renderUserRows);
+    // Financeiro não tem código de vendedor/supervisor e já nasce com a rotina de canhotos marcada
+    el("uRole").addEventListener("change", () => {
+      const fin = el("uRole").value === "financeiro";
+      el("uVend").disabled = el("uSup").disabled = fin;
+      if (fin) { el("uVend").value = el("uSup").value = ""; el("newUser").querySelectorAll("[data-rotina]").forEach((c) => { c.checked = true; }); }
+    });
     renderUserRows();
   }
 
@@ -120,15 +141,16 @@
       <tr>
         <td><b>${esc(u.nome)}</b></td>
         <td class="mono">${esc(u.login)}</td>
-        <td><span class="badge ${u.role === "admin" ? "brand" : u.role === "supervisor" ? "warn" : "gray"}">${esc(ROLE_LABEL[u.role])}</span></td>
+        <td><span class="badge ${u.role === "admin" ? "brand" : u.role === "supervisor" ? "warn" : u.role === "financeiro" ? "ok" : "gray"}">${esc(ROLE_LABEL[u.role] || u.role)}</span></td>
         <td class="num">${u.cod_vendedor ?? "—"}</td>
         <td class="num">${u.cod_supervisor ?? "—"}</td>
+        <td>${u.role === "admin" ? `<span class="muted">todas</span>` : ROTINAS_USUARIO.filter(([id]) => (u.permissoes || []).includes(id)).map(([, n]) => `<span class="badge ok">${esc(n.split(" (")[0])}</span>`).join(" ") || "—"}</td>
         <td style="white-space:nowrap">
           <button class="btn ghost sm" data-act="senha" data-id="${u.id}">Redefinir senha</button>
           <button class="btn ghost sm" data-act="edit" data-id="${u.id}">Editar</button>
           ${u.id !== ctx.profile.id ? `<button class="btn ghost sm" style="color:var(--bad)" data-act="del" data-id="${u.id}">Excluir</button>` : ""}
         </td>
-      </tr>`).join("") || `<tr><td colspan="6" class="empty">Nenhum usuário</td></tr>`;
+      </tr>`).join("") || `<tr><td colspan="7" class="empty">Nenhum usuário</td></tr>`;
     el("uBody").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => userAction(b.dataset.act, users.find((u) => u.id === b.dataset.id))));
   }
 
@@ -150,20 +172,32 @@
         <h3>Editar — ${esc(u.login)}</h3>
         <div class="field"><label>Nome</label><input type="text" id="mNome" value="${esc(u.nome)}"></div>
         <div class="field"><label>Perfil</label><select id="mRole">
-          ${["vendedor", "supervisor", "admin"].map((r) => `<option value="${r}" ${u.role === r ? "selected" : ""}>${ROLE_LABEL[r]}</option>`).join("")}</select></div>
+          ${ROLES.map((r) => `<option value="${r}" ${u.role === r ? "selected" : ""}>${ROLE_LABEL[r]}</option>`).join("")}</select></div>
         <div class="form-grid">
           <div class="field"><label>Cód. vendedor</label><input type="number" id="mVend" value="${u.cod_vendedor ?? ""}"></div>
           <div class="field"><label>Cód. supervisor</label><input type="number" id="mSup" value="${u.cod_supervisor ?? ""}"></div>
         </div>
+        <div class="field" id="mRotinas"><label>Rotinas liberadas</label><div>${caixasRotinas(u.permissoes || [])}</div>
+          <div class="muted" style="font-size:12.5px;margin-top:4px">O administrador já enxerga todas. Perfil Financeiro não vê as telas de venda: só as rotinas marcadas aqui.</div></div>
         <div id="mMsg"></div>
         <div class="actions"><button class="btn ghost" data-close>Cancelar</button><button class="btn" id="mOk">Salvar</button></div>`);
       el("mOk").onclick = async () => {
-        const { error } = await sb.rpc("admin_editar_usuario", {
-          p_user_id: u.id, p_nome: el("mNome").value.trim(), p_role: el("mRole").value,
-          p_cod_vendedor: el("mVend").value ? +el("mVend").value : null,
-          p_cod_supervisor: el("mSup").value ? +el("mSup").value : null,
-        });
-        if (error) return showMsg(el("mMsg"), error.message, "err");
+        const role = el("mRole").value, nome = el("mNome").value.trim();
+        const rotinas = rotinasMarcadas(el("mRotinas")), antes = u.permissoes || [];
+        const mudouRotinas = rotinas.length !== antes.length || rotinas.some((r) => !antes.includes(r));
+        // Perfis de venda: função antiga, como sempre. Financeiro e rotinas: função nova (schema_canhotos.sql).
+        if (role !== "financeiro") {
+          const { error } = await sb.rpc("admin_editar_usuario", {
+            p_user_id: u.id, p_nome: nome, p_role: role,
+            p_cod_vendedor: el("mVend").value ? +el("mVend").value : null,
+            p_cod_supervisor: el("mSup").value ? +el("mSup").value : null,
+          });
+          if (error) return showMsg(el("mMsg"), error.message, "err");
+        }
+        if (role === "financeiro" || mudouRotinas) {
+          const { error } = await sb.rpc("admin_definir_acesso", { p_user_id: u.id, p_role: role, p_permissoes: rotinas, p_nome: nome });
+          if (error) return showMsg(el("mMsg"), erroAcesso(error.message), "err");
+        }
         closeModal(); toast("Usuário atualizado."); loadUsers();
       };
     }

@@ -51,7 +51,7 @@
     container.innerHTML = text ? `<div class="msg ${type}">${esc(text)}</div>` : "";
   }
 
-  const ROLE_LABEL = { admin: "Administrador", supervisor: "Supervisor", vendedor: "Vendedor" };
+  const ROLE_LABEL = { admin: "Administrador", supervisor: "Supervisor", vendedor: "Vendedor", financeiro: "Financeiro" };
 
   async function getSessionProfile() {
     if (!sb) return null;

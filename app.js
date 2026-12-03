@@ -52,14 +52,18 @@
   }
   const P = ctx.profile;
   const SUP = P.role !== "vendedor";
+  // Perfil Financeiro (cobrança): não tem carteira; vê só as rotinas marcadas em Administração > Usuários.
+  const FIN = P.role === "financeiro";
+  const PERM = (r) => P.role === "admin" || (Array.isArray(P.permissoes) && P.permissoes.includes(r));
+  const rotaOk = (r) => { r = r || (FIN ? "canhotos" : "inicio"); return FIN && !["canhotos", "mais", "avisos"].includes(r) ? "canhotos" : r; };
 
   // ------------------------------------------------------------------ estado
   const S = {
     cfg: { raio_padrao_m: 80, permanencia_min: 3, hora_inicio: 6, hora_fim: 20, dias_uteis: "1,2,3,4,5,6" },
     sel: SUP ? LS.get("mc.sel", "") : String(P.cod_vendedor),
     clientes: [], cli: new Map(), geo: new Map(), rotVend: [], rotProm: [], pedidos: [], presencas: [], entregas: [], promVisitas: [],
-    metasV: [], metaCalc: new Map(), notifs: [], mix: null, carregadoEm: null, erroCarga: null, metas: {}, offline: false, doCache: false, comp: null,
-    rota: decodeURIComponent(location.hash.replace("#", "")) || "inicio", promDia: hoje(), entFiltro: "todos", entDias: 1, desPeriodo: "hoje", oppFiltro: "roteiro"
+    metasV: [], metaCalc: new Map(), notifs: [], mix: null, carregadoEm: null, erroCarga: null, metas: {}, offline: false, doCache: false, comp: null, can: null,
+    rota: rotaOk(decodeURIComponent(location.hash.replace("#", ""))), promDia: hoje(), entFiltro: "todos", entDias: 1, desPeriodo: "hoje", oppFiltro: "roteiro"
   };
 
   async function tudo(tabela, cols, filtro) {
@@ -88,6 +92,7 @@
     S.carregadoEm = new Date(d.em); S.metas = d.metas || {}; S.doCache = !!d.doCache;
   }
   async function carregar(opts) {
+    if (FIN) { S.carregadoEm = new Date(); S.erroCarga = null; await carregarAvisos(); return; }   // sem carteira: nada de vendas para baixar
     try {
       aplicar(await D.sincronizar(opts));
       S.erroCarga = null; S.offline = false;
@@ -247,6 +252,16 @@
     const on = (r) => S.rota === r ? "on" : "";
     const link = (href, i, n, cls = "", extra = "") => `<a href="${href}" class="${cls}" ${extra}><span class="i">${i}</span><span>${n}</span></a>`;
     const nl = S.notifs.filter((n) => !n.lida_em).length;
+    const canhotos = PERM("canhotos") ? link("#canhotos", "📄", "Canhotos de entrega", on("canhotos")) : "";
+    if (FIN) return `<aside class="side">
+      <div class="side-top"><div class="mark">M</div><div><b>${esc(Mix.cfg.EMPRESA || "Mix Clientes")}</b><small>Financeiro</small></div></div>
+      <div class="grp">Financeiro</div>
+      ${canhotos || `<div class="muted" style="font-size:13px;padding:8px 10px">Nenhuma rotina liberada para o seu usuário.</div>`}
+      <div class="side-fim">
+        <a href="#" id="sSenha"><span class="i">🔑</span><span>Trocar senha</span></a>
+        <a href="#" id="sSair"><span class="i">↩</span><span>Sair</span></a>
+      </div>
+    </aside>`;
     return `<aside class="side">
       <div class="side-top"><div class="mark">M</div><div><b>${esc(Mix.cfg.EMPRESA || "Mix Clientes")}</b><small>App de campo</small></div></div>
       <div class="grp">No campo</div>
@@ -255,6 +270,7 @@
       ${link("#avisos", "🔔", "Avisos" + (nl ? ` <em>${nl}</em>` : ""), on("avisos"))}
       <div class="grp">Consultas e relatórios</div>
       ${PAGINAS.map(([pg, i, n]) => link("#pg/" + pg, i, n, on("pg/" + pg))).join("")}
+      ${canhotos}
       ${P.role === "admin" ? `<div class="grp">Gestão</div>${link("#pg/admin.html", "⚙️", "Administração", S.rota.startsWith("pg/admin.html") ? "on" : "")}` : ""}
       <div class="side-fim">
         ${link("baixar.html", "📲", "Baixar app Android", "", 'target="_blank" rel="noopener"')}
@@ -280,12 +296,12 @@
           <button class="ic" id="btAvisos" title="Avisos">🔔${naoLidas ? `<span class="dot">${naoLidas}</span>` : ""}</button>
           <button class="ic" id="btAtual" title="Atualizar">⟳</button>
         </div>
-        ${SUP && !PG ? `<select id="selVend"><option value="">Toda a equipe (${vs.length} vendedores)</option>${vs.map(([c, n]) => `<option value="${c}" ${String(S.sel) === String(c) ? "selected" : ""}>${esc(n)} (${c})</option>`).join("")}</select>` : ""}
-        <div class="ap-gps" id="gpsLinha"></div>
+        ${SUP && !FIN && !PG ? `<select id="selVend"><option value="">Toda a equipe (${vs.length} vendedores)</option>${vs.map(([c, n]) => `<option value="${c}" ${String(S.sel) === String(c) ? "selected" : ""}>${esc(n)} (${c})</option>`).join("")}</select>` : ""}
+        <div class="ap-gps" id="gpsLinha"${FIN ? ' style="display:none"' : ""}></div>
         ${faixaDados()}
       </header>
       <main class="ap-main" id="tela"></main>
-      <nav class="navb">${ROTAS.map(([id, i, n]) => `<a href="#${id}" data-r="${id}" class="${S.rota === id || (id === "mais" && (["desempenho", "oportunidades", "equipe", "avisos"].includes(S.rota) || PG)) ? "on" : ""}"><span class="i">${i}</span>${n}${id === "entregas" && contEntregasProblema() ? `<span class="n">${contEntregasProblema()}</span>` : ""}</a>`).join("")}</nav>`;
+      <nav class="navb">${(FIN ? [["canhotos", "📄", "Canhotos"], ["mais", "☰", "Mais"]] : ROTAS).map(([id, i, n]) => `<a href="#${id}" data-r="${id}" class="${S.rota === id || (id === "mais" && (["desempenho", "comparativo", "oportunidades", "equipe", "avisos", ...(FIN ? [] : ["canhotos"])].includes(S.rota) || PG)) ? "on" : ""}"><span class="i">${i}</span>${n}${id === "entregas" && contEntregasProblema() ? `<span class="n">${contEntregasProblema()}</span>` : ""}</a>`).join("")}</nav>`;
     el("btAvisos").onclick = () => ir("avisos");
     el("sSair").onclick = (e) => { e.preventDefault(); try { localStorage.removeItem("mc2.perfil"); } catch (_) {} D.apagarTudo().then(() => Mix.logout(), () => Mix.logout()); };
     el("sSenha").onclick = (e) => { e.preventDefault(); Mix.trocarSenha(); };
@@ -305,7 +321,7 @@
   const contEntregasProblema = () => S.entregas.filter((e) => doEscopo(e) && e.data_ref === hoje() && ["nao_entregue", "ocorrencia", "devolvida"].includes(e.status)).length;
   function ir(r) { if (location.hash !== "#" + r) location.hash = r; else { S.rota = r; casco(); render(); } }
   window.addEventListener("hashchange", () => {
-    const nova = decodeURIComponent(location.hash.replace("#", "")) || "inicio";
+    const nova = rotaOk(decodeURIComponent(location.hash.replace("#", "")));
     // mesma tela do site já aberta: não recarrega o iframe
     if (nova === S.rota && nova.startsWith("pg/")) return;
     S.rota = nova; fecharFolha(); casco(); render(); window.scrollTo(0, 0);
@@ -328,7 +344,7 @@
     const t = el("tela"); if (!t) return;
     if (S.erroCarga) { t.innerHTML = `<div class="msg err">${esc(S.erroCarga)}</div>`; return; }
     if (S.rota.startsWith("pg/")) return telaPagina(t, S.rota.slice(3));
-    const f = { inicio: telaInicio, roteiro: telaRoteiro, promotor: telaPromotor, entregas: telaEntregas, mais: telaMais, desempenho: telaDesempenho, comparativo: telaComparativo, oportunidades: telaOportunidades, equipe: telaEquipe, avisos: telaAvisos }[S.rota] || telaInicio;
+    const f = { inicio: telaInicio, roteiro: telaRoteiro, promotor: telaPromotor, entregas: telaEntregas, mais: telaMais, desempenho: telaDesempenho, comparativo: telaComparativo, canhotos: telaCanhotos, oportunidades: telaOportunidades, equipe: telaEquipe, avisos: telaAvisos }[S.rota] || (FIN ? telaCanhotos : telaInicio);
     f(t);
   }
 
@@ -494,9 +510,21 @@
 
   // ------------------------------------------------------------------ MAIS
   function telaMais(t) {
+    if (FIN) {
+      t.innerHTML = `<div class="lst">
+        ${PERM("canhotos") ? `<div class="it" data-go="canhotos"><div class="st">📄</div><div class="bd"><div class="t">Canhotos de entrega</div><div class="d">Foto do canhoto pelo número da nota fiscal</div></div><div class="rt">›</div></div>` : ""}
+        <div class="it" id="mSenha"><div class="st">🔑</div><div class="bd"><div class="t">Trocar minha senha</div></div></div>
+        <div class="it" id="mSair"><div class="st">↩</div><div class="bd"><div class="t">Sair</div></div></div>
+      </div>`;
+      ligarCliques(t);
+      el("mSair").onclick = () => Mix.logout();
+      el("mSenha").onclick = () => Mix.trocarSenha();
+      return;
+    }
     t.innerHTML = `<div class="lst">
       ${[["desempenho", "📊", "Desempenho", "Visitas presenciais × não visitadas, positivação"], ["comparativo", "📈", "Comparativo do mês", "Venda do mês x mesmo mês do ano passado, por cliente"], ["oportunidades", "💡", "Oportunidades e estoque", "Recompra atrasada e estoque baixo nas lojas"],
-         ...(SUP ? [["equipe", "👥", "Equipe", "Ranking de metas, visitas e positivação"]] : []), ["avisos", "🔔", "Avisos", "Resumos e atualizações recebidas"]]
+         ...(SUP ? [["equipe", "👥", "Equipe", "Ranking de metas, visitas e positivação"]] : []),
+         ...(PERM("canhotos") ? [["canhotos", "📄", "Canhotos de entrega", "Foto do canhoto pelo número da nota fiscal"]] : []), ["avisos", "🔔", "Avisos", "Resumos e atualizações recebidas"]]
         .map(([r, i, n, d]) => `<div class="it" data-go="${r}"><div class="st">${i}</div><div class="bd"><div class="t">${n}</div><div class="d">${d}</div></div><div class="rt">›</div></div>`).join("")}
       <div class="ap-h" style="margin:14px 12px 6px">Consultas e relatórios</div>
       ${PAGINAS.map(([pg, i, n, d]) => `<a class="it" href="#pg/${pg}"><div class="st">${i}</div><div class="bd"><div class="t">${n}</div><div class="d">${d}</div></div><div class="rt">›</div></a>`).join("")}
@@ -769,6 +797,99 @@
         ${grupos.aberto.length > LIM ? `<p class="muted" style="font-size:12.5px;margin:6px 2px">… e mais ${grupos.aberto.length - LIM} clientes, que somaram ${brl(grupos.aberto.slice(LIM).reduce((a, r) => a + (+r.liq_ant_fechado || 0), 0))} em ${mesB}.</p>` : ""}` : ""}`;
   }
 
+  // ------------------------------------------------------------------ CANHOTOS DE ENTREGA (financeiro / cobrança)
+  // A pessoa digita o número da NF; o pedido vai para a tabela canhoto_consultas e o agente do Winthor/Fusion
+  // responde em alguns segundos com a entrega e a foto do canhoto, em qualquer data.
+  // Só aparece para quem tem a rotina "canhotos" marcada (o banco confere de novo na consulta).
+  const CAN_ST = { entregue: ["ok", "✔", "Entregue"], em_rota: ["info", "🚚", "Em rota"], pendente: ["", "•", "Aguardando saída"], cancelada: ["bad", "✕", "Carga cancelada"] };
+  const canDh = (s) => s ? `${String(s).slice(8, 10)}/${String(s).slice(5, 7)}/${String(s).slice(0, 4)}${String(s).length > 10 ? " " + String(s).slice(11, 16) : ""}` : "";
+  const canD = (s) => s ? `${String(s).slice(8, 10)}/${String(s).slice(5, 7)}/${String(s).slice(0, 4)}` : "";
+  const canErro = (m) => /does not exist|schema cache|relation/i.test(m) ? "A consulta de canhotos ainda não foi criada no banco (schema_canhotos.sql)."
+    : /row-level security|permission denied|violates/i.test(m) ? "Seu usuário não tem a rotina de canhotos liberada." : m;
+  async function canRecentes() {
+    const { data } = await sb.from("canhoto_consultas").select("id,numnota,status,mensagem,criado_em").eq("pedido_por", P.id).order("id", { ascending: false }).limit(10);
+    if (data && S.can) { S.can.recentes = data; if (S.rota === "canhotos" && !S.can.buscando) render(); }
+  }
+  async function canBuscar(nfTexto, forcar) {
+    const c = S.can, nf = String(nfTexto || "").replace(/\D/g, "").replace(/^0+/, "");
+    c.nf = nf; c.erro = null;
+    if (!nf || nf.length > 12) { c.erro = "Digite o número da nota fiscal (só números)."; c.consulta = null; render(); return; }
+    const vez = ++c.vez;
+    c.buscando = true; c.demora = false; c.consulta = null; render();
+    const fim = (campos) => { if (c.vez !== vez) return; Object.assign(c, { buscando: false }, campos); if (S.rota === "canhotos") render(); canRecentes(); };
+    try {
+      if (!forcar) {
+        // consultada há pouco (por qualquer pessoa da cobrança) e já com foto: abre na hora
+        const { data: ja, error: e0 } = await sb.from("canhoto_consultas").select("*").eq("numnota", nf).eq("status", "ok")
+          .gte("criado_em", new Date(Date.now() - 12 * 3600e3).toISOString()).order("id", { ascending: false }).limit(1);
+        if (e0) throw new Error(e0.message);
+        if (ja && ja[0] && (ja[0].resultado?.entregas || []).some((e) => (e.fotos || []).length)) return fim({ consulta: ja[0], guardada: true });
+      }
+      const { data: novo, error } = await sb.from("canhoto_consultas").insert({ numnota: Number(nf) }).select("*").single();
+      if (error) throw new Error(error.message);
+      const t0 = Date.now();
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 2000));
+        if (c.vez !== vez) return;
+        const { data: r } = await sb.from("canhoto_consultas").select("*").eq("id", novo.id).maybeSingle();
+        if (r && r.status !== "pendente") return fim({ consulta: r, guardada: false });
+        if (Date.now() - t0 > 25000 && !c.demora) { c.demora = true; if (S.rota === "canhotos") render(); }
+        if (Date.now() - t0 > 150000) return fim({ erro: "O agente do Winthor não respondeu. Ele pode estar parado — avise o administrador e tente de novo em alguns minutos." });
+      }
+    } catch (e) { fim({ erro: canErro(e.message) }); }
+  }
+  function telaCanhotos(t) {
+    if (!PERM("canhotos")) { t.innerHTML = `<div class="vazio">Esta rotina não está liberada para o seu usuário. Peça ao administrador (Administração › Usuários › Rotinas liberadas).</div>`; return; }
+    if (!S.can) { S.can = { nf: "", consulta: null, buscando: false, demora: false, erro: null, guardada: false, recentes: [], vez: 0 }; canRecentes(); }
+    const c = S.can, r = c.consulta, res = r && r.resultado;
+    const nota = (n) => `<div class="it"><div class="st ${n.cancelada ? "bad" : ""}">🧾</div><div class="bd">
+        <div class="t">NF ${n.numnota}${n.valor != null ? " · " + fmtBRL.format(n.valor) : ""}${n.cancelada ? ` <span class="badge bad">cancelada no Winthor</span>` : ""}</div>
+        <div class="d">${esc(n.cliente || "Cliente " + (n.codcli ?? ""))}${n.codcli ? " (" + n.codcli + ")" : ""}${n.fantasia && n.fantasia !== n.cliente ? " · " + esc(n.fantasia) : ""}</div>
+        <div class="d">${[n.emissao ? "saída " + canD(n.emissao) : "", n.numped ? "pedido " + n.numped : "", n.carga ? "carga " + esc(n.carga) : "", n.filial ? "filial " + esc(n.filial) : "", n.vendedor ? esc(n.vendedor) : ""].filter(Boolean).join(" · ")}</div>
+      </div></div>`;
+    const entrega = (e) => { const s = CAN_ST[e.status] || CAN_ST.pendente; return `<div class="it"><div class="st ${s[0]}">${s[1]}</div><div class="bd">
+        <div class="t">${s[2]}${e.entregue_em ? " em " + canDh(e.entregue_em) : ""}</div>
+        <div class="d">${[e.carga ? "carga " + esc(e.carga) : "", e.pedido ? "pedido " + esc(e.pedido) : "", e.saida_em ? "saiu " + canDh(e.saida_em) : "", e.cidade ? esc(e.cidade) : ""].filter(Boolean).join(" · ")}</div>
+        <div class="d">${[e.motorista ? "motorista " + esc(e.motorista) : "", e.veiculo ? esc(e.veiculo) : "", e.canhoto_em ? "canhoto enviado " + canDh(e.canhoto_em) : ""].filter(Boolean).join(" · ")}</div>
+        ${e.ocorrencia ? `<div class="d" style="color:var(--bad)">⚠ ${esc(e.ocorrencia)}</div>` : ""}
+        ${(e.fotos || []).length ? e.fotos.map((f, i) => `<div style="margin-top:10px">
+            <a href="${esc(f.url)}" target="_blank" rel="noopener"><img src="${esc(f.url)}" alt="Canhoto da NF ${esc(res.nf)}" loading="lazy" style="display:block;max-width:100%;max-height:70vh;border-radius:10px;border:1px solid var(--line)"></a>
+            <div class="acts"><a class="chip" href="${esc(f.url)}" target="_blank" rel="noopener">📄 Abrir canhoto${e.fotos.length > 1 ? " " + (i + 1) : ""}</a><span class="chip" data-copiar="${esc(f.url)}">🔗 Copiar link</span>${f.em ? `<span class="muted" style="font-size:12.5px;align-self:center">foto de ${canDh(f.em)}</span>` : ""}</div></div>`).join("")
+          : `<div class="msg info" style="margin:8px 0 0">${e.canhoto_em ? "O motorista enviou o canhoto, mas a foto não foi localizada no Fusion." : e.status === "entregue" ? "Entrega sem foto de canhoto no Fusion." : "Ainda não há canhoto: a entrega não foi concluída."}${e.erro_foto ? " " + esc(e.erro_foto) : ""}</div>`}
+        ${(e.eventos || []).length ? `<details style="margin-top:8px"><summary class="muted" style="font-size:12.5px;cursor:pointer">Histórico da entrega (${e.eventos.length})</summary>
+          ${e.eventos.map((v) => `<div class="d">${canDh(v.em)} · ${esc(v.descricao)}${v.obs ? " — " + esc(v.obs) : ""}</div>`).join("")}</details>` : ""}
+      </div></div>`; };
+    const corpo = c.buscando ? `<div class="vazio"><span class="spinner dark"></span><div style="margin-top:8px">Procurando a NF ${esc(c.nf)} no Winthor e no Fusion…</div>${c.demora ? `<div style="margin-top:6px;font-size:12.5px">Está demorando mais que o normal. Aguarde mais um pouco.</div>` : ""}</div>`
+      : c.erro ? `<div class="msg err">${esc(c.erro)}</div>`
+      : !r ? `<div class="vazio">Digite o número da nota fiscal para ver o canhoto assinado da entrega.</div>`
+      : `${r.status === "erro" ? `<div class="msg err">Não foi possível consultar: ${esc(r.mensagem || "erro")}</div>` : ""}
+         ${r.status === "nao_encontrada" ? `<div class="msg info">${esc(r.mensagem || "Nota não encontrada.")}</div>` : ""}
+         ${res && (res.notas || []).length ? `<div class="ap-h">Nota fiscal no Winthor</div><div class="lst">${res.notas.map(nota).join("")}</div>` : ""}
+         ${res && (res.entregas || []).length ? `<div class="ap-h">Entrega${res.entregas.length > 1 ? "s" : ""} no Fusion <span class="muted">${res.entregas.length}${res.achado_por === "pedido" ? " · localizada pelo pedido" : ""}</span></div><div class="lst">${res.entregas.map(entrega).join("")}</div>` : ""}
+         ${res && (res.avisos || []).length ? `<p class="muted" style="font-size:12.5px;margin:8px 2px">Consulta parcial: ${res.avisos.map(esc).join(" · ")}</p>` : ""}
+         <p class="muted" style="font-size:12.5px;margin:10px 2px">Consultado em ${new Date(r.criado_em).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}${c.guardada ? " (resultado guardado)" : ""}. <a href="#" id="canDeNovo">Consultar de novo</a></p>`;
+    t.innerHTML = `
+      <form id="canForm" class="card card-pad" style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-bottom:6px">
+        <div style="flex:1;min-width:180px"><label for="canNf" style="display:block;font-size:13px;color:var(--muted);margin-bottom:4px">Número da nota fiscal</label>
+          <input type="text" id="canNf" inputmode="numeric" autocomplete="off" maxlength="14" placeholder="ex.: 456789" value="${esc(c.nf)}" style="width:100%"></div>
+        <button class="btn" id="canBt" ${c.buscando ? "disabled" : ""}>Buscar canhoto</button>
+      </form>
+      ${corpo}
+      ${c.recentes.length ? `<div class="ap-h">Minhas últimas consultas</div><div class="chips">${c.recentes.map((x) => `<span class="chip ${r && r.id === x.id ? "on" : ""}" data-rec="${x.id}" title="${esc(x.mensagem || "")}">${x.status === "ok" ? "📄" : x.status === "pendente" ? "…" : "✕"} NF ${x.numnota}</span>`).join("")}</div>` : ""}`;
+    const inp = el("canNf");
+    inp.oninput = () => { c.nf = inp.value; };
+    el("canForm").onsubmit = (e) => { e.preventDefault(); canBuscar(inp.value, false); };
+    el("canDeNovo")?.addEventListener("click", (e) => { e.preventDefault(); canBuscar(c.nf || (r && r.numnota), true); });
+    t.querySelectorAll("[data-copiar]").forEach((x) => x.onclick = async () => { try { await navigator.clipboard.writeText(x.dataset.copiar); toast("Link do canhoto copiado."); } catch (_) { toast("Não consegui copiar; abra o canhoto e copie o endereço.", "err"); } });
+    t.querySelectorAll("[data-rec]").forEach((x) => x.onclick = async () => {
+      const { data } = await sb.from("canhoto_consultas").select("*").eq("id", +x.dataset.rec).maybeSingle();
+      if (!data) return;
+      if (data.status === "pendente") return canBuscar(data.numnota, true);
+      c.vez++; Object.assign(c, { nf: String(data.numnota), consulta: data, buscando: false, erro: null, guardada: true }); render();
+    });
+    if (!c.buscando && !r && !c.erro && window.matchMedia("(min-width: 900px)").matches) inp.focus();
+  }
+
   // ------------------------------------------------------------------ AVISOS
   function telaAvisos(t) {
     t.innerHTML = `<div class="lst">${S.notifs.map((n) => `<div class="it" data-n="${n.id}"><div class="st ${n.lida_em ? "" : "warn"}">${{ entrega: "🚚", promotor: "📸", estoque: "⚠️", resumo: "📋", meta: "🎯" }[n.tipo] || "🔔"}</div>
@@ -842,7 +963,7 @@
   // ------------------------------------------------------------------ início
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
   root.innerHTML = `<div class="vazio" style="padding-top:40vh"><span class="spinner dark"></span></div>`;
-  const salvo = await D.doCache().catch(() => null);
+  const salvo = FIN ? null : await D.doCache().catch(() => null);
   if (salvo) {
     // abre na hora com a cópia do aparelho e atualiza em segundo plano
     aplicar(salvo); casco(); render();
