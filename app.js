@@ -807,87 +807,134 @@
   const canErro = (m) => /does not exist|schema cache|relation/i.test(m) ? "A consulta de canhotos ainda não foi criada no banco (schema_canhotos.sql)."
     : /row-level security|permission denied|violates/i.test(m) ? "Seu usuário não tem a rotina de canhotos liberada." : m;
   async function canRecentes() {
-    const { data } = await sb.from("canhoto_consultas").select("id,numnota,status,mensagem,criado_em").eq("pedido_por", P.id).order("id", { ascending: false }).limit(10);
-    if (data && S.can) { S.can.recentes = data; if (S.rota === "canhotos" && !S.can.buscando) render(); }
+    const { data } = await sb.from("canhoto_consultas").select("id,numnota,status,mensagem,criado_em").eq("pedido_por", P.id).order("id", { ascending: false }).limit(12);
+    if (data && S.can) { S.can.recentes = data; if (S.rota === "canhotos" && !S.can.itens.some((x) => !x.pronto)) render(); }
   }
-  async function canBuscar(nfTexto, forcar) {
-    const c = S.can, nf = String(nfTexto || "").replace(/\D/g, "").replace(/^0+/, "");
-    c.nf = nf; c.erro = null;
-    if (!nf || nf.length > 12) { c.erro = "Digite o número da nota fiscal (só números)."; c.consulta = null; render(); return; }
-    const vez = ++c.vez;
-    c.buscando = true; c.demora = false; c.consulta = null; render();
-    const fim = (campos) => { if (c.vez !== vez) return; Object.assign(c, { buscando: false }, campos); if (S.rota === "canhotos") render(); canRecentes(); };
+  // "396508, 396509 396510" -> ["396508", "396509", "396510"] (vírgula, espaço, ponto e vírgula ou linha separam)
+  const CAN_MAX = 30;
+  function canLerNumeros(texto) {
+    const nums = [...new Set(String(texto || "").split(/[^0-9]+/).map((x) => x.replace(/^0+/, "")).filter(Boolean))];
+    if (!nums.length) return { erro: "Digite o número da nota fiscal (só números). Para várias, separe por vírgula." };
+    const grande = nums.find((x) => x.length > 9);
+    if (grande) return { erro: `"${grande}" tem dígitos demais para uma nota fiscal. Faltou uma vírgula entre dois números?` };
+    if (nums.length > CAN_MAX) return { erro: `São ${nums.length} notas; consulte no máximo ${CAN_MAX} por vez.` };
+    return { nums };
+  }
+  // Pede ao agente as notas de "itens" (objetos de S.can.itens) e acompanha até todas responderem
+  async function canPedir(itens, forcar, vez) {
+    const c = S.can, vivo = () => S.can === c && c.vez === vez, pintar = () => { if (vivo() && S.rota === "canhotos") render(); };
+    const fechar = (it, campos) => Object.assign(it, { pronto: true, demora: false }, campos);
+    itens.forEach((it) => Object.assign(it, { pronto: false, consulta: null, erro: null, guardada: false, demora: false, id: null }));
+    pintar();
     try {
+      let falta = itens;
       if (!forcar) {
-        // consultada há pouco (por qualquer pessoa da cobrança) e já com foto: abre na hora
-        const { data: ja, error: e0 } = await sb.from("canhoto_consultas").select("*").eq("numnota", nf).eq("status", "ok")
-          .gte("criado_em", new Date(Date.now() - 12 * 3600e3).toISOString()).order("id", { ascending: false }).limit(1);
+        // consultadas há pouco (por qualquer pessoa da cobrança) e já com foto: abrem na hora
+        const { data: ja, error: e0 } = await sb.from("canhoto_consultas").select("*").in("numnota", itens.map((it) => Number(it.nf))).eq("status", "ok")
+          .gte("criado_em", new Date(Date.now() - 12 * 3600e3).toISOString()).order("id", { ascending: false }).limit(200);
         if (e0) throw new Error(e0.message);
-        if (ja && ja[0] && (ja[0].resultado?.entregas || []).some((e) => (e.fotos || []).length)) return fim({ consulta: ja[0], guardada: true });
+        for (const it of itens) {
+          const r = (ja || []).find((x) => String(x.numnota) === it.nf && (x.resultado?.entregas || []).some((e) => (e.fotos || []).length));
+          if (r) fechar(it, { consulta: r, guardada: true });
+        }
+        falta = itens.filter((it) => !it.pronto);
+        if (!vivo()) return;
+        if (falta.length < itens.length) pintar();
       }
-      const { data: novo, error } = await sb.from("canhoto_consultas").insert({ numnota: Number(nf) }).select("*").single();
-      if (error) throw new Error(error.message);
-      const t0 = Date.now();
-      for (;;) {
-        await new Promise((r) => setTimeout(r, 2000));
-        if (c.vez !== vez) return;
-        const { data: r } = await sb.from("canhoto_consultas").select("*").eq("id", novo.id).maybeSingle();
-        if (r && r.status !== "pendente") return fim({ consulta: r, guardada: false });
-        if (Date.now() - t0 > 25000 && !c.demora) { c.demora = true; if (S.rota === "canhotos") render(); }
-        if (Date.now() - t0 > 150000) return fim({ erro: "O agente do Winthor não respondeu. Ele pode estar parado — avise o administrador e tente de novo em alguns minutos." });
+      if (falta.length) {
+        const { data: novos, error } = await sb.from("canhoto_consultas").insert(falta.map((it) => ({ numnota: Number(it.nf) }))).select("id,numnota");
+        if (error) throw new Error(error.message);
+        falta.forEach((it) => { it.id = ((novos || []).find((n) => String(n.numnota) === it.nf && !falta.some((o) => o !== it && o.id === n.id)) || {}).id || null; if (!it.id) fechar(it, { erro: "Não consegui registrar a consulta desta nota." }); });
+        const t0 = Date.now(), limite = 150000 + 20000 * falta.length;
+        while (falta.some((it) => !it.pronto)) {
+          await new Promise((r) => setTimeout(r, 2000));
+          if (!vivo()) return;
+          const abertos = falta.filter((it) => !it.pronto);
+          const { data: rs } = await sb.from("canhoto_consultas").select("*").in("id", abertos.map((it) => it.id));
+          let mudou = false;
+          for (const it of abertos) {
+            const r = (rs || []).find((x) => x.id === it.id);
+            if (r && r.status !== "pendente") { fechar(it, { consulta: r }); mudou = true; }
+            else if (Date.now() - t0 > limite) { fechar(it, { erro: "O agente do Winthor não respondeu. Ele pode estar parado — avise o administrador e tente de novo em alguns minutos." }); mudou = true; }
+            else if (Date.now() - t0 > 25000 + 8000 * falta.length && !it.demora) { it.demora = true; mudou = true; }
+          }
+          if (mudou) pintar();
+        }
       }
-    } catch (e) { fim({ erro: canErro(e.message) }); }
+    } catch (e) { itens.filter((it) => !it.pronto).forEach((it) => fechar(it, { erro: canErro(e.message) })); }
+    if (vivo()) { pintar(); canRecentes(); }
+  }
+  function canBuscar(texto, forcar) {
+    const c = S.can, lido = canLerNumeros(texto);
+    c.vez++; c.erro = lido.erro || null; c.itens = (lido.nums || []).map((nf) => ({ nf, pronto: false }));
+    if (lido.nums) c.nf = lido.nums.join(", ");
+    if (lido.erro) return render();
+    return canPedir(c.itens, forcar, c.vez);
   }
   function telaCanhotos(t) {
     if (!PERM("canhotos")) { t.innerHTML = `<div class="vazio">Esta rotina não está liberada para o seu usuário. Peça ao administrador (Administração › Usuários › Rotinas liberadas).</div>`; return; }
-    if (!S.can) { S.can = { nf: "", consulta: null, buscando: false, demora: false, erro: null, guardada: false, recentes: [], vez: 0 }; canRecentes(); }
-    const c = S.can, r = c.consulta, res = r && r.resultado;
+    if (!S.can) { S.can = { nf: "", itens: [], erro: null, recentes: [], vez: 0 }; canRecentes(); }
+    const c = S.can, varias = c.itens.length > 1, buscando = c.itens.some((x) => !x.pronto);
     const nota = (n) => `<div class="it"><div class="st ${n.cancelada ? "bad" : ""}">🧾</div><div class="bd">
         <div class="t">NF ${n.numnota}${n.valor != null ? " · " + fmtBRL.format(n.valor) : ""}${n.cancelada ? ` <span class="badge bad">cancelada no Winthor</span>` : ""}</div>
         <div class="d">${esc(n.cliente || "Cliente " + (n.codcli ?? ""))}${n.codcli ? " (" + n.codcli + ")" : ""}${n.fantasia && n.fantasia !== n.cliente ? " · " + esc(n.fantasia) : ""}</div>
         <div class="d">${[n.emissao ? "saída " + canD(n.emissao) : "", n.numped ? "pedido " + n.numped : "", n.carga ? "carga " + esc(n.carga) : "", n.filial ? "filial " + esc(n.filial) : "", n.vendedor ? esc(n.vendedor) : ""].filter(Boolean).join(" · ")}</div>
       </div></div>`;
-    const entrega = (e) => { const s = CAN_ST[e.status] || CAN_ST.pendente; return `<div class="it"><div class="st ${s[0]}">${s[1]}</div><div class="bd">
+    const entrega = (e, nf) => { const s = CAN_ST[e.status] || CAN_ST.pendente; return `<div class="it"><div class="st ${s[0]}">${s[1]}</div><div class="bd">
         <div class="t">${s[2]}${e.entregue_em ? " em " + canDh(e.entregue_em) : ""}</div>
         <div class="d">${[e.carga ? "carga " + esc(e.carga) : "", e.pedido ? "pedido " + esc(e.pedido) : "", e.saida_em ? "saiu " + canDh(e.saida_em) : "", e.cidade ? esc(e.cidade) : ""].filter(Boolean).join(" · ")}</div>
         <div class="d">${[e.motorista ? "motorista " + esc(e.motorista) : "", e.veiculo ? esc(e.veiculo) : "", e.canhoto_em ? "canhoto enviado " + canDh(e.canhoto_em) : ""].filter(Boolean).join(" · ")}</div>
         ${e.ocorrencia ? `<div class="d" style="color:var(--bad)">⚠ ${esc(e.ocorrencia)}</div>` : ""}
         ${(e.fotos || []).length ? e.fotos.map((f, i) => `<div style="margin-top:10px">
-            <a href="${esc(f.url)}" target="_blank" rel="noopener"><img src="${esc(f.url)}" alt="Canhoto da NF ${esc(res.nf)}" loading="lazy" style="display:block;max-width:100%;max-height:70vh;border-radius:10px;border:1px solid var(--line)"></a>
+            <a href="${esc(f.url)}" target="_blank" rel="noopener"><img src="${esc(f.url)}" alt="Canhoto da NF ${esc(nf)}" loading="lazy" style="display:block;max-width:100%;max-height:${varias ? 46 : 70}vh;border-radius:10px;border:1px solid var(--line)"></a>
             <div class="acts"><a class="chip" href="${esc(f.url)}" target="_blank" rel="noopener">📄 Abrir canhoto${e.fotos.length > 1 ? " " + (i + 1) : ""}</a><span class="chip" data-copiar="${esc(f.url)}">🔗 Copiar link</span>${f.em ? `<span class="muted" style="font-size:12.5px;align-self:center">foto de ${canDh(f.em)}</span>` : ""}</div></div>`).join("")
           : `<div class="msg info" style="margin:8px 0 0">${e.canhoto_em ? "O motorista enviou o canhoto, mas a foto não foi localizada no Fusion." : e.status === "entregue" ? "Entrega sem foto de canhoto no Fusion." : "Ainda não há canhoto: a entrega não foi concluída."}${e.erro_foto ? " " + esc(e.erro_foto) : ""}</div>`}
         ${(e.eventos || []).length ? `<details style="margin-top:8px"><summary class="muted" style="font-size:12.5px;cursor:pointer">Histórico da entrega (${e.eventos.length})</summary>
           ${e.eventos.map((v) => `<div class="d">${canDh(v.em)} · ${esc(v.descricao)}${v.obs ? " — " + esc(v.obs) : ""}</div>`).join("")}</details>` : ""}
       </div></div>`; };
-    const corpo = c.buscando ? `<div class="vazio"><span class="spinner dark"></span><div style="margin-top:8px">Procurando a NF ${esc(c.nf)} no Winthor e no Fusion…</div>${c.demora ? `<div style="margin-top:6px;font-size:12.5px">Está demorando mais que o normal. Aguarde mais um pouco.</div>` : ""}</div>`
-      : c.erro ? `<div class="msg err">${esc(c.erro)}</div>`
-      : !r ? `<div class="vazio">Digite o número da nota fiscal para ver o canhoto assinado da entrega.</div>`
+    const comFoto = (it) => !!(it.consulta && (it.consulta.resultado?.entregas || []).some((e) => (e.fotos || []).length));
+    const selo = (it) => !it.pronto ? `<span class="badge gray">procurando…</span>` : it.erro || it.consulta?.status === "erro" ? `<span class="badge bad">erro</span>`
+      : comFoto(it) ? `<span class="badge ok">com canhoto</span>` : it.consulta?.status === "nao_encontrada" ? `<span class="badge warn">sem entrega</span>` : `<span class="badge warn">sem foto</span>`;
+    const bloco = (it) => { const r = it.consulta, res = r && r.resultado; return `<section data-nf="${esc(it.nf)}">
+      ${varias ? `<div class="ap-h" style="margin-top:22px;font-size:14px;color:var(--ink)"><b>NF ${esc(it.nf)}</b> ${selo(it)}</div>` : ""}
+      ${!it.pronto ? `<div class="vazio"><span class="spinner dark"></span><div style="margin-top:8px">Procurando a NF ${esc(it.nf)} no Winthor e no Fusion…</div>${it.demora ? `<div style="margin-top:6px;font-size:12.5px">Está demorando mais que o normal. Aguarde mais um pouco.</div>` : ""}</div>`
+      : it.erro ? `<div class="msg err">${esc(it.erro)}</div>`
       : `${r.status === "erro" ? `<div class="msg err">Não foi possível consultar: ${esc(r.mensagem || "erro")}</div>` : ""}
          ${r.status === "nao_encontrada" ? `<div class="msg info">${esc(r.mensagem || "Nota não encontrada.")}</div>` : ""}
          ${res && (res.notas || []).length ? `<div class="ap-h">Nota fiscal no Winthor</div><div class="lst">${res.notas.map(nota).join("")}</div>` : ""}
-         ${res && (res.entregas || []).length ? `<div class="ap-h">Entrega${res.entregas.length > 1 ? "s" : ""} no Fusion <span class="muted">${res.entregas.length}${res.achado_por === "pedido" ? " · localizada pelo pedido" : ""}</span></div><div class="lst">${res.entregas.map(entrega).join("")}</div>` : ""}
+         ${res && (res.entregas || []).length ? `<div class="ap-h">Entrega${res.entregas.length > 1 ? "s" : ""} no Fusion <span class="muted">${res.entregas.length}${res.achado_por === "pedido" ? " · localizada pelo pedido" : ""}</span></div><div class="lst">${res.entregas.map((e) => entrega(e, it.nf)).join("")}</div>` : ""}
          ${res && (res.avisos || []).length ? `<p class="muted" style="font-size:12.5px;margin:8px 2px">Consulta parcial: ${res.avisos.map(esc).join(" · ")}</p>` : ""}
-         <p class="muted" style="font-size:12.5px;margin:10px 2px">Consultado em ${new Date(r.criado_em).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}${c.guardada ? " (resultado guardado)" : ""}. <a href="#" id="canDeNovo">Consultar de novo</a></p>`;
+         <p class="muted" style="font-size:12.5px;margin:10px 2px">Consultado em ${new Date(r.criado_em).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}${it.guardada ? " (resultado guardado)" : ""}. <a href="#" data-denovo="${esc(it.nf)}">Consultar de novo</a></p>`}
+    </section>`; };
+    const prontos = c.itens.filter((x) => x.pronto).length;
+    const corpo = c.erro ? `<div class="msg err">${esc(c.erro)}</div>`
+      : !c.itens.length ? `<div class="vazio">Digite o número da nota fiscal para ver o canhoto assinado da entrega.<br>Para várias notas de uma vez, separe os números por vírgula.</div>`
+      : `${varias ? `<div class="msg ${buscando ? "info" : "ok"}" id="canResumo" style="margin:10px 0 0">${buscando ? `Procurando ${c.itens.length} notas — ${prontos} de ${c.itens.length} respondidas.` : `${c.itens.length} notas consultadas: ${c.itens.filter(comFoto).length} com canhoto, ${c.itens.filter((x) => !comFoto(x)).length} sem.`}
+           <div class="chips" style="padding:8px 0 0">${c.itens.map((it) => `<span class="chip" data-ir="${esc(it.nf)}">${!it.pronto ? "…" : comFoto(it) ? "📄" : "✕"} ${esc(it.nf)}</span>`).join("")}</div></div>` : ""}
+         ${c.itens.map(bloco).join("")}`;
     t.innerHTML = `
       <form id="canForm" class="card card-pad" style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-bottom:6px">
-        <div style="flex:1;min-width:180px"><label for="canNf" style="display:block;font-size:13px;color:var(--muted);margin-bottom:4px">Número da nota fiscal</label>
-          <input type="text" id="canNf" inputmode="numeric" autocomplete="off" maxlength="14" placeholder="ex.: 456789" value="${esc(c.nf)}" style="width:100%"></div>
-        <button class="btn" id="canBt" ${c.buscando ? "disabled" : ""}>Buscar canhoto</button>
+        <div style="flex:1;min-width:180px"><label for="canNf" style="display:block;font-size:13px;color:var(--muted);margin-bottom:4px">Número da nota fiscal <span style="font-weight:400">(várias: separe por vírgula ou cole uma por linha)</span></label>
+          <textarea id="canNf" rows="${String(c.nf).length > 60 || /\n/.test(c.nf) ? 3 : 1}" autocomplete="off" maxlength="600" placeholder="ex.: 396508, 396509" style="width:100%;font:inherit;padding:9px 12px;border:1px solid var(--line);border-radius:9px;resize:vertical;min-height:40px;display:block;box-sizing:border-box">${esc(c.nf)}</textarea></div>
+        <button class="btn" id="canBt" ${buscando ? "disabled" : ""}>Buscar canhoto${varias ? "s" : ""}</button>
       </form>
       ${corpo}
-      ${c.recentes.length ? `<div class="ap-h">Minhas últimas consultas</div><div class="chips">${c.recentes.map((x) => `<span class="chip ${r && r.id === x.id ? "on" : ""}" data-rec="${x.id}" title="${esc(x.mensagem || "")}">${x.status === "ok" ? "📄" : x.status === "pendente" ? "…" : "✕"} NF ${x.numnota}</span>`).join("")}</div>` : ""}`;
+      ${c.recentes.length ? `<div class="ap-h">Minhas últimas consultas</div><div class="chips">${c.recentes.map((x) => `<span class="chip ${c.itens.some((it) => it.consulta && it.consulta.id === x.id) ? "on" : ""}" data-rec="${x.id}" title="${esc(x.mensagem || "")}">${x.status === "ok" ? "📄" : x.status === "pendente" ? "…" : "✕"} NF ${x.numnota}</span>`).join("")}</div>` : ""}`;
     const inp = el("canNf");
     inp.oninput = () => { c.nf = inp.value; };
     el("canForm").onsubmit = (e) => { e.preventDefault(); canBuscar(inp.value, false); };
-    el("canDeNovo")?.addEventListener("click", (e) => { e.preventDefault(); canBuscar(c.nf || (r && r.numnota), true); });
+    // Enter busca (Shift+Enter quebra a linha); colar uma coluna do Excel funciona: cada linha é uma nota
+    inp.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); if (!buscando) canBuscar(inp.value, false); } };
+    t.querySelectorAll("[data-denovo]").forEach((x) => x.onclick = (e) => { e.preventDefault(); const it = c.itens.find((i) => i.nf === x.dataset.denovo); if (it) canPedir([it], true, c.vez); });
+    t.querySelectorAll("[data-ir]").forEach((x) => x.onclick = () => t.querySelector(`section[data-nf="${x.dataset.ir}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" }));
     t.querySelectorAll("[data-copiar]").forEach((x) => x.onclick = async () => { try { await navigator.clipboard.writeText(x.dataset.copiar); toast("Link do canhoto copiado."); } catch (_) { toast("Não consegui copiar; abra o canhoto e copie o endereço.", "err"); } });
     t.querySelectorAll("[data-rec]").forEach((x) => x.onclick = async () => {
       const { data } = await sb.from("canhoto_consultas").select("*").eq("id", +x.dataset.rec).maybeSingle();
       if (!data) return;
-      if (data.status === "pendente") return canBuscar(data.numnota, true);
-      c.vez++; Object.assign(c, { nf: String(data.numnota), consulta: data, buscando: false, erro: null, guardada: true }); render();
+      if (data.status === "pendente") return canBuscar(String(data.numnota), true);
+      c.vez++; Object.assign(c, { nf: String(data.numnota), erro: null, itens: [{ nf: String(data.numnota), pronto: true, consulta: data, guardada: true, erro: null }] }); render();
     });
-    if (!c.buscando && !r && !c.erro && window.matchMedia("(min-width: 900px)").matches) inp.focus();
+    if (!c.itens.length && !c.erro && window.matchMedia("(min-width: 900px)").matches) inp.focus();
   }
 
   // ------------------------------------------------------------------ AVISOS
