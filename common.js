@@ -264,7 +264,19 @@
     return `<span class="selos">${sel("R$", "valor", "Financeiro", (v) => fmtBRL.format(v))}${sel("Un", "qtd", "Quantidade", (v) => fmtInt.format(v))}${sel("Mix", "mix", "Mix", (v) => fmtInt.format(v))}</span>`;
   }
 
-  window.Mix = { sb, configured, cfg, fmtBRL, fmtNum, fmtInt, fmtDate, statusClass, esc, el, showMsg, ROLE_LABEL,
+  /** v2: chama uma função do banco trazendo TODAS as linhas (o servidor corta em 1000 por chamada). */
+  async function rpcTudo(nome, ordem) {
+    const out = [];
+    for (let de = 0; ; de += 1000) {
+      const { data, error } = await sb.rpc(nome).order(ordem).range(de, de + 999);
+      if (error) return { data: null, error };
+      out.push(...(data || []));
+      if (!data || data.length < 1000) break;
+    }
+    return { data: out, error: null };
+  }
+
+  window.Mix = { rpcTudo, sb, configured, cfg, fmtBRL, fmtNum, fmtInt, fmtDate, statusClass, esc, el, showMsg, ROLE_LABEL,
     getSessionProfile, login, logout, requireAuth, renderTopbar, bindTopbar, trocarSenha, EMBED, openModal, closeModal, toast, protegerDados, perfilRestrito,
     METAS_PCT, fmtMes, nomeMes, metaDe, calcMeta, metaBadge, metaLabel, metaSelos };
 })();

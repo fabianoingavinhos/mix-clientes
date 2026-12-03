@@ -102,7 +102,7 @@
   sb.from("acessos").insert({ user_id: p.id, tipo: "metas" }).then(() => {}, () => {});
 
   // ---------- Carga ----------
-  const { data, error } = await sb.rpc("metas_clientes");
+  const { data, error } = await Mix.rpcTudo("metas_clientes", "codcli");
   if (error) { el("lista").innerHTML = `<div class="msg err">${esc(error.message)}${/metas_clientes/.test(error.message) ? " — execute o schema_metas.sql no Supabase." : ""}</div>`; return; }
   state.rows = (data || []).map((r) => ({ ...r, m: calcMeta(r) }));
   const ref = state.rows[0];

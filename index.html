@@ -149,7 +149,7 @@
 
   // Metas do mês (venda do ano passado + %): uma linha por cliente, usada na lista e no detalhe
   async function loadMetas() {
-    const { data, error } = await sb.rpc("metas_clientes");
+    const { data, error } = await Mix.rpcTudo("metas_clientes", "codcli");
     if (error || !data) return; // schema_metas.sql ainda não executado ou sem dados
     state.metas = new Map(data.map((r) => [r.codcli, { ...r, m: Mix.calcMeta(r) }]));
     state.metaRef = data[0] ? { mes_atual: data[0].mes_atual, mes_base: data[0].mes_base, modo: data[0].modo } : null;

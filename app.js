@@ -20,6 +20,16 @@
 
   // ------------------------------------------------------------------ login
   let ctx = await Mix.getSessionProfile();
+  // v2: sem conexão, a consulta do perfil falha; se a sessão ainda existe no aparelho, usa o perfil salvo.
+  // (só afeta a tela — quem decide o que cada um pode ler continua sendo o banco)
+  if (ctx) LS.set("mc2.perfil", ctx.profile);
+  else {
+    try {
+      const { data: { session } } = await sb.auth.getSession();
+      const salvo = LS.get("mc2.perfil", null);
+      if (session && salvo && salvo.id === session.user.id) ctx = { session, profile: salvo };
+    } catch (_) {}
+  }
   if (!ctx) {
     root.innerHTML = `
       <div class="login-app">
@@ -48,7 +58,7 @@
     cfg: { raio_padrao_m: 80, permanencia_min: 3, hora_inicio: 6, hora_fim: 20, dias_uteis: "1,2,3,4,5,6" },
     sel: SUP ? LS.get("mc.sel", "") : String(P.cod_vendedor),
     clientes: [], cli: new Map(), geo: new Map(), rotVend: [], rotProm: [], pedidos: [], presencas: [], entregas: [], promVisitas: [],
-    metasV: [], metaCalc: new Map(), notifs: [], mix: null, carregadoEm: null, erroCarga: null,
+    metasV: [], metaCalc: new Map(), notifs: [], mix: null, carregadoEm: null, erroCarga: null, metas: {}, offline: false, doCache: false, comp: null,
     rota: decodeURIComponent(location.hash.replace("#", "")) || "inicio", promDia: hoje(), entFiltro: "todos", entDias: 1, desPeriodo: "hoje", oppFiltro: "roteiro"
   };
 
@@ -65,37 +75,32 @@
     return out;
   }
 
-  async function carregar() {
-    const d31 = C.addDias(hoje(), -35), d7 = C.addDias(hoje(), -7);
+  // v2: os dados ficam guardados no aparelho e só o que mudou é baixado (ver dados.js).
+  const D = MixDados.criar({ sb, uid: P.id, hoje, addDias: C.addDias });
+  function aplicar(d) {
+    if (d.cfg) Object.assign(S.cfg, d.cfg);
+    S.clientes = d.clientes; S.cli = new Map(d.clientes.map((c) => [c.codcli, c]));
+    S.geo = new Map(d.geo.map((g) => [g.codcli, g]));
+    Object.assign(S, { rotVend: d.rotVend, rotProm: d.rotProm, pedidos: d.pedidos, presencas: d.presencas, entregas: d.entregas, promVisitas: d.promVisitas, metasV: d.metasV });
+    S.metaCalc = new Map();
+    const pctV = (Mix.cfg.METAS && Mix.cfg.METAS.valor) ?? 15;
+    d.metasCli.forEach((r) => { const k = Number(r.cod_vendedor); if (k) S.metaCalc.set(k, (S.metaCalc.get(k) || 0) + (+r.base_valor || 0) * (1 + pctV / 100)); });
+    S.carregadoEm = new Date(d.em); S.metas = d.metas || {}; S.doCache = !!d.doCache;
+  }
+  async function carregar(opts) {
     try {
-      const [cfg, clientes, geo, rotVend, rotProm, pedidos, presencas, entregas, promVisitas, metasV, metasCli] = await Promise.all([
-        sb.from("app_config").select("*").eq("id", 1).maybeSingle().then((r) => r.data),
-        tudo("clientes", "codcli,cliente,fantasia,cnpj_cpf,endereco,numero,bairro,cidade,uf,telefone,cod_vendedor,vendedor,cod_supervisor,supervisor,ultima_compra,dias_sem_comprar"),
-        tudo("lojas_geo", "codcli,lat,lng,raio_m,origem"),
-        tudo("roteiro_vendedor", "codcli,cod_vendedor,vendedor,cod_supervisor,proxima_visita,periodicidade,sequencia_visita,horario_visita,dia_semana"),
-        tudo("roteiro", "codcli,cliente,fantasia,cod_vendedor,cod_supervisor,cod_promotor,promotor,proxima_visita,periodicidade,sequencia_visita,horario_visita"),
-        tudo("pedidos_mes", "numped,data,hora,codcli,cod_vendedor,cod_supervisor,valor,posicao"),
-        tudo("presencas", "codcli,cod_vendedor,cod_supervisor,user_id,data,inicio,fim,duracao_seg,distancia_m", (q) => q.gte("data", d31)),
-        tudo("entregas", "*", (q) => q.gte("data_ref", d7)),
-        tudo("promotor_visitas", "*", (q) => q.gte("data", d7)),
-        tudo("metas_vendedor", "*", (q) => q.eq("mes", hoje().slice(0, 8) + "01")),
-        sb.rpc("metas_clientes").then((r) => r.data || [], () => [])
-      ]);
-      if (cfg) Object.assign(S.cfg, cfg);
-      S.clientes = clientes; S.cli = new Map(clientes.map((c) => [c.codcli, c]));
-      S.geo = new Map(geo.map((g) => [g.codcli, g]));
-      Object.assign(S, { rotVend, rotProm, pedidos, presencas, entregas, promVisitas, metasV });
-      S.metaCalc = new Map();
-      const pctV = (Mix.cfg.METAS && Mix.cfg.METAS.valor) ?? 15;
-      metasCli.forEach((r) => { const k = Number(r.cod_vendedor); if (k) S.metaCalc.set(k, (S.metaCalc.get(k) || 0) + (+r.base_valor || 0) * (1 + pctV / 100)); });
-      S.carregadoEm = new Date(); S.erroCarga = null;
-    } catch (e) { S.erroCarga = e.message; }
+      aplicar(await D.sincronizar(opts));
+      S.erroCarga = null; S.offline = false;
+    } catch (e) {
+      // sem rede ou banco fora do ar: continua com a última cópia salva
+      S.offline = !!S.carregadoEm; S.erroCarga = S.carregadoEm ? null : e.message;
+    }
     await carregarAvisos();
   }
 
   async function carregarAvisos() {
     const { data } = await sb.from("notificacoes").select("*").eq("user_id", P.id).order("criado_em", { ascending: false }).limit(60);
-    S.notifs = data || [];
+    if (data) S.notifs = data;
   }
 
   // ------------------------------------------------------------------ escopo (vendedor / equipe)
@@ -236,7 +241,7 @@
   const nomePagina = (pg) => (PAGINAS.find((x) => x[0] === pg) || (pg.startsWith("admin.html") ? [0, "⚙️", "Administração"] : [0, "📄", pg]))[2];
   const ROTAS_CAMPO = [
     ["inicio", "🏠", "Início"], ["roteiro", "🗺️", "Roteiro do dia"], ["promotor", "📸", "Promotor"], ["entregas", "🚚", "Entregas"],
-    ["desempenho", "📊", "Desempenho"], ["oportunidades", "💡", "Oportunidades"]
+    ["desempenho", "📊", "Desempenho"], ["comparativo", "📈", "Comparativo do mês"], ["oportunidades", "💡", "Oportunidades"]
   ];
   function lateral() {
     const on = (r) => S.rota === r ? "on" : "";
@@ -277,15 +282,25 @@
         </div>
         ${SUP && !PG ? `<select id="selVend"><option value="">Toda a equipe (${vs.length} vendedores)</option>${vs.map(([c, n]) => `<option value="${c}" ${String(S.sel) === String(c) ? "selected" : ""}>${esc(n)} (${c})</option>`).join("")}</select>` : ""}
         <div class="ap-gps" id="gpsLinha"></div>
+        ${faixaDados()}
       </header>
       <main class="ap-main" id="tela"></main>
       <nav class="navb">${ROTAS.map(([id, i, n]) => `<a href="#${id}" data-r="${id}" class="${S.rota === id || (id === "mais" && (["desempenho", "oportunidades", "equipe", "avisos"].includes(S.rota) || PG)) ? "on" : ""}"><span class="i">${i}</span>${n}${id === "entregas" && contEntregasProblema() ? `<span class="n">${contEntregasProblema()}</span>` : ""}</a>`).join("")}</nav>`;
     el("btAvisos").onclick = () => ir("avisos");
-    el("sSair").onclick = (e) => { e.preventDefault(); Mix.logout(); };
+    el("sSair").onclick = (e) => { e.preventDefault(); try { localStorage.removeItem("mc2.perfil"); } catch (_) {} D.apagarTudo().then(() => Mix.logout(), () => Mix.logout()); };
     el("sSenha").onclick = (e) => { e.preventDefault(); Mix.trocarSenha(); };
-    el("btAtual").onclick = async () => { el("btAtual").textContent = "…"; await carregar(); casco(); render(); };
+    el("btAtual").onclick = async () => { el("btAtual").textContent = "…"; await carregar({ forcar: true }); casco(); render(); };
     el("selVend")?.addEventListener("change", (e) => { S.sel = e.target.value; LS.set("mc.sel", S.sel); render(); });
     pintarGps();
+  }
+  // Linha de situação dos dados: sem conexão, base do Winthor parada, ou só a hora da última base.
+  function faixaDados() {
+    const quando = (ms) => { const d = new Date(ms); const h = d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }); return C.isoLocal(d) === hoje() ? `hoje às ${h}` : `${d.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" })} às ${h}`; };
+    const ts = [S.metas.clientes, S.metas.roteiro_vendedor, S.metas.roteiro, S.metas.mix].filter(Boolean).map((x) => +new Date(x)).filter((x) => !isNaN(x));
+    const base = ts.length ? Math.max(...ts) : 0;
+    if (S.offline) return `<div class="ap-faixa alerta">Sem conexão — mostrando os dados salvos ${S.carregadoEm ? quando(+S.carregadoEm) : ""}.</div>`;
+    if (base && Date.now() - base > 26 * 3600e3) return `<div class="ap-faixa alerta">Base do Winthor sem atualizar desde ${quando(base)}. Avise o administrador.</div>`;
+    return base ? `<div class="ap-faixa">Base do Winthor: ${quando(base)} · v2</div>` : `<div class="ap-faixa">v2</div>`;
   }
   const contEntregasProblema = () => S.entregas.filter((e) => doEscopo(e) && e.data_ref === hoje() && ["nao_entregue", "ocorrencia", "devolvida"].includes(e.status)).length;
   function ir(r) { if (location.hash !== "#" + r) location.hash = r; else { S.rota = r; casco(); render(); } }
@@ -313,7 +328,7 @@
     const t = el("tela"); if (!t) return;
     if (S.erroCarga) { t.innerHTML = `<div class="msg err">${esc(S.erroCarga)}</div>`; return; }
     if (S.rota.startsWith("pg/")) return telaPagina(t, S.rota.slice(3));
-    const f = { inicio: telaInicio, roteiro: telaRoteiro, promotor: telaPromotor, entregas: telaEntregas, mais: telaMais, desempenho: telaDesempenho, oportunidades: telaOportunidades, equipe: telaEquipe, avisos: telaAvisos }[S.rota] || telaInicio;
+    const f = { inicio: telaInicio, roteiro: telaRoteiro, promotor: telaPromotor, entregas: telaEntregas, mais: telaMais, desempenho: telaDesempenho, comparativo: telaComparativo, oportunidades: telaOportunidades, equipe: telaEquipe, avisos: telaAvisos }[S.rota] || telaInicio;
     f(t);
   }
 
@@ -480,7 +495,7 @@
   // ------------------------------------------------------------------ MAIS
   function telaMais(t) {
     t.innerHTML = `<div class="lst">
-      ${[["desempenho", "📊", "Desempenho", "Visitas presenciais × não visitadas, positivação"], ["oportunidades", "💡", "Oportunidades e estoque", "Recompra atrasada e estoque baixo nas lojas"],
+      ${[["desempenho", "📊", "Desempenho", "Visitas presenciais × não visitadas, positivação"], ["comparativo", "📈", "Comparativo do mês", "Venda do mês x mesmo mês do ano passado, por cliente"], ["oportunidades", "💡", "Oportunidades e estoque", "Recompra atrasada e estoque baixo nas lojas"],
          ...(SUP ? [["equipe", "👥", "Equipe", "Ranking de metas, visitas e positivação"]] : []), ["avisos", "🔔", "Avisos", "Resumos e atualizações recebidas"]]
         .map(([r, i, n, d]) => `<div class="it" data-go="${r}"><div class="st">${i}</div><div class="bd"><div class="t">${n}</div><div class="d">${d}</div></div><div class="rt">›</div></div>`).join("")}
       <div class="ap-h" style="margin:14px 12px 6px">Consultas e relatórios</div>
@@ -545,8 +560,10 @@
   async function carregarMix() {
     if (S.mix) return;
     const alvo = new Set(S.clientes.filter(doEscopo).map((c) => c.codcli));
-    const rows = await tudo("mix", "codcli,codprod,descricao,embalagem,primeira_compra_periodo,ultima_compra,dias_sem_comprar,qtd_pedidos,qtd_total_comprada,preco_medio,estoque_disponivel_filial_1,cod_vendedor",
+    const baixar = () => tudo("mix", "codcli,codprod,descricao,embalagem,primeira_compra_periodo,ultima_compra,dias_sem_comprar,qtd_pedidos,qtd_total_comprada,preco_medio,estoque_disponivel_filial_1,cod_vendedor",
       (q) => S.sel ? q.eq("cod_vendedor", Number(S.sel)) : q);
+    // só a carteira de um vendedor vai para o aparelho; a base inteira (admin/supervisor) não é guardada
+    const rows = S.sel ? await D.comVersao("mix:" + S.sel, S.metas.mix || null, baixar) : await baixar();
     S.mix = rows.filter((r) => alvo.has(r.codcli) || !S.sel);
     S.mixSel = S.sel;
   }
@@ -608,24 +625,148 @@
   }
 
   // ------------------------------------------------------------------ EQUIPE (supervisor / admin)
+  // v2: de cada visita presencial do mês, quantas tiveram pedido do mesmo cliente no mesmo dia
+  function conversaoMes(cs) {
+    const set = new Set(cs.map(Number)), ini = hoje().slice(0, 8) + "01", min = (S.cfg.permanencia_min || 3) * 60;
+    const ped = new Set(S.pedidos.filter((p) => set.has(Number(p.cod_vendedor))).map((p) => p.codcli + "|" + p.data));
+    const vis = S.presencas.filter((p) => set.has(Number(p.cod_vendedor)) && p.data >= ini && (p.duracao_seg || 0) >= min);
+    const com = vis.filter((p) => ped.has(p.codcli + "|" + p.data)).length;
+    return { visitas: vis.length, comPedido: com, taxa: vis.length ? com / vis.length : null };
+  }
   function telaEquipe(t) {
     if (!SUP) { t.innerHTML = `<div class="vazio">Disponível para supervisores.</div>`; return; }
     const d = hoje();
-    const linhas = vendedores().map(([c, n]) => ({ c, n, r: resumoDia(d, [c]) })).sort((a, b) => b.r.pctProj - a.r.pctProj);
+    const linhas = vendedores().map(([c, n]) => ({ c, n, r: resumoDia(d, [c]), cv: conversaoMes([c]) })).sort((a, b) => b.r.pctProj - a.r.pctProj);
     const tot = resumoDia(d, linhas.map((l) => l.c));
+    const cvTot = conversaoMes(linhas.map((l) => l.c));
+    const txCv = (cv) => cv.taxa == null ? "sem visita registrada" : `${pct(cv.taxa)} (${cv.comPedido} de ${cv.visitas})`;
+    const posMes = (r) => `${r.positivadosMes}/${r.carteira}${r.carteira ? ` (${pct(r.positivadosMes / r.carteira)})` : ""}${r.metaPositivacao ? ` · meta ${fmtInt.format(r.metaPositivacao)}` : ""}`;
+    const atencao = linhas.filter((l) => l.r.metaMes > 0 && l.r.pctProj < .8).sort((a, b) => a.r.pctProj - b.r.pctProj);
+    const semMeta = linhas.filter((l) => !(l.r.metaMes > 0)).length;
     t.innerHTML = `
       <div class="tiles">
         <div class="tile wide"><div class="l">Equipe no mês</div><div class="v">${pct(tot.pctMes)}<small> · ${brl(tot.realMes)} de ${brl(tot.metaMes)}</small></div>${barra(tot.pctMes)}<div class="s">GAP ${brl(tot.gap)} · projeção ${brl(tot.projecao)} (${pct(tot.pctProj)})</div></div>
         <div class="tile"><div class="l">Hoje</div><div class="v">${brl(tot.realDia)}</div><div class="s">meta ${brl(tot.metaDia)} (${pct(tot.pctDia)})</div></div>
         <div class="tile"><div class="l">Visitas / positivação</div><div class="v">${tot.visitadasPlanejadas}<small>/${tot.visitasPlanejadas}</small></div><div class="s">${tot.positivadosDia} positivadas hoje</div></div>
+        <div class="tile"><div class="l">Positivação no mês</div><div class="v">${tot.carteira ? pct(tot.positivadosMes / tot.carteira) : "—"}</div><div class="s">${tot.positivadosMes} de ${tot.carteira} clientes compraram</div></div>
+        <div class="tile"><div class="l">Visita que virou pedido</div><div class="v">${cvTot.taxa == null ? "—" : pct(cvTot.taxa)}</div><div class="s">${cvTot.visitas} visita(s) presencial(is) no mês</div></div>
       </div>
+      ${atencao.length ? `<div class="ap-h">Precisam de atenção <span class="muted">projeção abaixo de 80% da meta</span></div>
+      <div class="lst">${atencao.map(({ c, n, r }) => `<div class="it" data-v="${c}"><div class="st bad">${pct(r.pctProj).replace("%", "")}</div><div class="bd">
+        <div class="t">${esc(n)}</div>
+        <div class="d">Faltam ${brl(r.gap)} · precisa de ${brl(r.metaDia)} por dia útil (${r.dias.restantes} restante${r.dias.restantes === 1 ? "" : "s"})</div></div></div>`).join("")}</div>` : ""}
+      ${semMeta ? `<div class="muted" style="font-size:12.5px;margin:6px 2px">${semMeta} vendedor(es) sem meta cadastrada neste mês — aparecem com 0%.</div>` : ""}
       <div class="ap-h">Por vendedor <span class="muted">toque para ver o dia dele</span></div>
-      <div class="lst">${linhas.map(({ c, n, r }) => `<div class="it" data-v="${c}"><div class="st ${corPct(r.pctProj)}">${pct(r.pctProj).replace("%", "")}</div><div class="bd">
+      <div class="lst">${linhas.map(({ c, n, r, cv }) => `<div class="it" data-v="${c}"><div class="st ${corPct(r.pctProj)}">${pct(r.pctProj).replace("%", "")}</div><div class="bd">
         <div class="t">${esc(n)}</div>
         <div class="d">Mês ${pct(r.pctMes)} · proj. ${pct(r.pctProj)} · GAP ${brl(r.gap)}</div>
         <div class="d">Hoje ${brl(r.realDia)} de ${brl(r.metaDia)} · visitas ${r.visitadasPlanejadas}/${r.visitasPlanejadas} · ${r.positivadosDia} posit.${r.entregas.problema ? ` · <span style="color:var(--bad)">${r.entregas.problema} entrega(s) c/ problema</span>` : ""}</div>
+        <div class="d">Positivação no mês ${posMes(r)} · visita→pedido ${txCv(cv)}</div>
         ${barra(r.pctMes)}</div></div>`).join("")}</div>`;
     t.querySelectorAll("[data-v]").forEach((x) => x.onclick = () => { S.sel = x.dataset.v; LS.set("mc.sel", S.sel); casco(); ir("inicio"); });
+  }
+
+  // ------------------------------------------------------------------ COMPARATIVO DO MÊS (v2)
+  // Venda líquida do mês até hoje x mesmo mês do ano passado até o mesmo dia: cliente x vendedor x supervisor.
+  // Dados: tabela comparativo_mes, alimentada pelo agente (rotina COMP).
+  const MESES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
+  const r2 = (v) => Math.round((+v || 0) * 100) / 100;
+  function compClasse(r) {
+    const v = r2((+r.liq_atual || 0) - (+r.liq_ant_parcial || 0));
+    if (v < 0) return "queda";
+    if (v > 0) return "cresc";
+    return (+r.compras_atual || 0) === 0 && (+r.compras_ant || 0) > 0 ? "aberto" : "estavel";
+  }
+  function compSoma(rows) {
+    const s = { atual: 0, antParcial: 0, antFechado: 0, clientes: rows.length, compraram: 0, aberto: 0, abertoValor: 0, queda: 0, cresc: 0 };
+    rows.forEach((r) => {
+      s.atual += +r.liq_atual || 0; s.antParcial += +r.liq_ant_parcial || 0; s.antFechado += +r.liq_ant_fechado || 0;
+      if ((+r.compras_atual || 0) > 0) s.compraram++;
+      const c = compClasse(r);
+      if (c === "aberto") { s.aberto++; s.abertoValor += +r.liq_ant_fechado || 0; } else if (c === "queda") s.queda++; else if (c === "cresc") s.cresc++;
+    });
+    s.variacao = r2(s.atual - s.antParcial); s.pct = s.antParcial > 0 ? s.variacao / s.antParcial : null;
+    return s;
+  }
+  async function carregarComparativo() {
+    const m = await sb.from("comparativo_mes_meta").select("*").eq("id", 1).maybeSingle();
+    if (m.error) { S.comp = { erro: /does not exist|schema cache|relation/i.test(m.error.message) ? "tabela" : m.error.message, em: Date.now() }; return; }
+    if (!m.data || !m.data.atualizado_em) { S.comp = { erro: "vazio", em: Date.now() }; return; }
+    try {
+      const rows = await D.comVersao("comparativo", m.data.atualizado_em, () => tudo("comparativo_mes", "*"));
+      S.comp = { meta: m.data, rows, em: Date.now() };
+    } catch (e) { S.comp = { erro: e.message, em: Date.now() }; }
+  }
+  function telaComparativo(t) {
+    const recarregar = () => carregarComparativo().then(() => { if (S.rota === "comparativo") render(); });
+    if (!S.comp) { t.innerHTML = `<div class="vazio">Carregando o comparativo…</div>`; recarregar(); return; }
+    if (S.comp.erro) {
+      const msg = S.comp.erro === "tabela" ? "A tabela do comparativo ainda não foi criada no banco (schema_comparativo.sql)."
+        : S.comp.erro === "vazio" ? "O comparativo ainda não recebeu dados. Ele é preenchido pelo agente do Winthor (rotina COMP)."
+        : "Não foi possível carregar o comparativo: " + S.comp.erro;
+      t.innerHTML = `<div class="vazio">${esc(msg)}<br><button class="btn sm" id="cpDeNovo" style="margin-top:10px">Tentar de novo</button></div>`;
+      el("cpDeNovo").onclick = () => { S.comp = null; render(); };
+      return;
+    }
+    if (Date.now() - S.comp.em > 10 * 60e3) { S.comp.em = Date.now(); recarregar(); }   // confere em segundo plano se a base mudou
+    const todas = S.comp.rows;
+    const rows = S.sel ? todas.filter((r) => Number(r.cod_vendedor) === Number(S.sel)) : todas;
+    if (!rows.length) { t.innerHTML = `<div class="vazio">Sem movimento para comparar neste mês.</div>`; return; }
+    const ref = todas[0], [ay, am] = String(ref.mes_atual || hoje()).slice(0, 10).split("-").map(Number);
+    const mesA = `${MESES[am - 1]}/${ay}`, mesB = `${MESES[am - 1]}/${ay - 1}`;
+    const corte = ref.corte ? String(ref.corte).slice(8, 10) + "/" + String(ref.corte).slice(5, 7) : "";
+    const sinal = (v) => (v > 0 ? "▲ +" : v < 0 ? "▼ −" : "") + brl(Math.abs(v));
+    const pp = (x) => x == null ? "—" : (x > 0 ? "+" : "") + pct(x);
+    const cor = (v) => v > 0 ? "ok" : v < 0 ? "bad" : "";
+    const s = compSoma(rows);
+    const resultado = s.variacao > 0 ? "Crescimento" : s.variacao < 0 ? "Queda" : "Estável";
+    const topo = `
+      <div class="tiles">
+        <div class="tile"><div class="l">${mesA} até agora</div><div class="v">${brl(s.atual)}</div><div class="s">${s.compraram} de ${s.clientes} clientes já compraram</div></div>
+        <div class="tile"><div class="l">${mesB} até o mesmo dia</div><div class="v">${brl(s.antParcial)}</div><div class="s">mês fechado: ${brl(s.antFechado)}</div></div>
+        <div class="tile"><div class="l">Resultado: ${resultado}</div><div class="v" style="color:var(--${s.variacao < 0 ? "bad" : "ok"})">${sinal(s.variacao)}</div><div class="s">${pp(s.pct)} sobre o mesmo período de ${ay - 1}</div></div>
+        <div class="tile"><div class="l">Ainda não compraram</div><div class="v">${s.aberto}<small> cliente(s)</small></div><div class="s">compraram ${brl(s.abertoValor)} em ${mesB}</div></div>
+      </div>
+      <p class="muted" style="font-size:12.5px;margin:8px 2px">Venda líquida (faturado menos devoluções)${corte ? `, até ${corte}` : ""}. ${s.antFechado > 0 ? `O já vendido em ${mesA} equivale a ${pct(s.atual / s.antFechado)} de todo o ${mesB}.` : ""}</p>`;
+
+    // Visão da equipe: supervisor -> vendedores (toque no vendedor para ver os clientes)
+    if (SUP && !S.sel) {
+      const sups = new Map();
+      rows.forEach((r) => {
+        const ks = r.cod_supervisor ?? 0, kv = r.cod_vendedor ?? 0;
+        if (!sups.has(ks)) sups.set(ks, { nome: r.supervisor || "Sem supervisor", rows: [], vends: new Map() });
+        const g = sups.get(ks); g.rows.push(r);
+        if (!g.vends.has(kv)) g.vends.set(kv, { cod: kv, nome: r.vendedor || "Sem vendedor", rows: [] });
+        g.vends.get(kv).rows.push(r);
+      });
+      const blocos = [...sups.values()].map((g) => ({ ...g, s: compSoma(g.rows) })).sort((a, b) => a.s.variacao - b.s.variacao);
+      t.innerHTML = topo + blocos.map((g) => `
+        <div class="ap-h">${esc(g.nome)} <span class="muted">${brl(g.s.atual)} · ${sinal(g.s.variacao)} (${pp(g.s.pct)})</span></div>
+        <div class="lst">${[...g.vends.values()].map((v) => ({ ...v, s: compSoma(v.rows) })).sort((a, b) => a.s.variacao - b.s.variacao).map((v) => `<div class="it" ${v.cod ? `data-cv="${v.cod}"` : ""}><div class="st ${cor(v.s.variacao)}">${v.s.variacao > 0 ? "▲" : v.s.variacao < 0 ? "▼" : "•"}</div><div class="bd">
+          <div class="t">${esc(v.nome)}</div>
+          <div class="d">${mesA} ${brl(v.s.atual)} · ${mesB} até o mesmo dia ${brl(v.s.antParcial)} · ${sinal(v.s.variacao)} (${pp(v.s.pct)})</div>
+          <div class="d">${v.s.compraram}/${v.s.clientes} compraram · ${v.s.aberto} ainda não (${brl(v.s.abertoValor)} em ${mesB}) · ${v.s.queda} em queda</div></div><div class="rt">›</div></div>`).join("")}</div>`).join("");
+      t.querySelectorAll("[data-cv]").forEach((x) => x.onclick = () => { S.sel = x.dataset.cv; LS.set("mc.sel", S.sel); casco(); render(); });
+      return;
+    }
+
+    // Visão do vendedor: clientes em queda, em crescimento e os que ainda não compraram
+    const v = (r) => r2((+r.liq_atual || 0) - (+r.liq_ant_parcial || 0));
+    const tel = (x) => { const d = String(x || "").replace(/\D/g, ""); return d ? ` · <a href="tel:${d}">${esc(x)}</a>` : ""; };
+    const grupos = { queda: [], cresc: [], aberto: [] };
+    rows.forEach((r) => { const c = compClasse(r); if (grupos[c]) grupos[c].push(r); });
+    grupos.queda.sort((a, b) => v(a) - v(b)); grupos.cresc.sort((a, b) => v(b) - v(a)); grupos.aberto.sort((a, b) => (+b.liq_ant_fechado || 0) - (+a.liq_ant_fechado || 0));
+    const linha = (r, cls) => `<div class="it"><div class="st ${cls}">${cls === "bad" ? "▼" : "▲"}</div><div class="bd">
+      <div class="t">${esc(r.cliente || "Cliente " + r.codcli)}</div>
+      <div class="d">${mesB} até o mesmo dia ${brl(r.liq_ant_parcial)} → ${mesA} ${brl(r.liq_atual)} · ${sinal(v(r))}${+r.liq_ant_parcial > 0 ? ` (${pp(v(r) / +r.liq_ant_parcial)})` : ""}</div>
+      <div class="d">${mesB} fechado ${brl(r.liq_ant_fechado)}${tel(r.telefone)}</div></div></div>`;
+    const LIM = 100;
+    t.innerHTML = topo + `
+      ${grupos.queda.length ? `<div class="ap-h">▼ Clientes em queda <span class="muted">${grupos.queda.length} · ${sinal(grupos.queda.reduce((a, r) => a + v(r), 0))}</span></div><div class="lst">${grupos.queda.map((r) => linha(r, "bad")).join("")}</div>` : ""}
+      ${grupos.cresc.length ? `<div class="ap-h">▲ Clientes em crescimento <span class="muted">${grupos.cresc.length} · ${sinal(grupos.cresc.reduce((a, r) => a + v(r), 0))}</span></div><div class="lst">${grupos.cresc.map((r) => linha(r, "ok")).join("")}</div>` : ""}
+      ${grupos.aberto.length ? `<div class="ap-h">● Ainda não compraram em ${mesA} <span class="muted">${grupos.aberto.length} · ${brl(s.abertoValor)} em ${mesB}</span></div>
+        <div class="lst">${grupos.aberto.slice(0, LIM).map((r) => `<div class="it"><div class="st warn">●</div><div class="bd"><div class="t">${esc(r.cliente || "Cliente " + r.codcli)}</div><div class="d">Comprou ${brl(r.liq_ant_fechado)} em ${mesB}${tel(r.telefone)}</div></div></div>`).join("")}</div>
+        ${grupos.aberto.length > LIM ? `<p class="muted" style="font-size:12.5px;margin:6px 2px">… e mais ${grupos.aberto.length - LIM} clientes, que somaram ${brl(grupos.aberto.slice(LIM).reduce((a, r) => a + (+r.liq_ant_fechado || 0), 0))} em ${mesB}.</p>` : ""}` : ""}`;
   }
 
   // ------------------------------------------------------------------ AVISOS
@@ -680,7 +821,7 @@
         if (pos.coords.accuracy > 60) { m.textContent = `Sinal impreciso (±${Math.round(pos.coords.accuracy)} m). Vá para a frente da loja e tente de novo.`; return; }
         const { data, error } = await sb.rpc("app_salvar_local_loja", { p_codcli: codcli, p_lat: pos.coords.latitude, p_lng: pos.coords.longitude });
         if (error) { m.textContent = error.message; return; }
-        S.geo.set(codcli, { codcli, lat: pos.coords.latitude, lng: pos.coords.longitude, origem: "aprendido" });
+        S.geo.set(codcli, { codcli, lat: pos.coords.latitude, lng: pos.coords.longitude, origem: "aprendido" }); D.gravarGeo({ codcli, lat: pos.coords.latitude, lng: pos.coords.longitude, raio_m: null, origem: "aprendido" });
         m.textContent = data || "Salvo."; iniciarGps();
       };
       if (G.pos && Date.now() - G.pos.em < 30000) return usar({ coords: { latitude: G.pos.lat, longitude: G.pos.lng, accuracy: G.pos.acc } });
@@ -701,8 +842,16 @@
   // ------------------------------------------------------------------ início
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
   root.innerHTML = `<div class="vazio" style="padding-top:40vh"><span class="spinner dark"></span></div>`;
-  await carregar();
-  casco(); render();
+  const salvo = await D.doCache().catch(() => null);
+  if (salvo) {
+    // abre na hora com a cópia do aparelho e atualiza em segundo plano
+    aplicar(salvo); casco(); render();
+    await carregarAvisos(); casco(); render();
+    carregar().then(() => { casco(); render(); });
+  } else {
+    await carregar();
+    casco(); render();
+  }
   // histórico de compras em segundo plano (alertas de estoque e oportunidades na tela inicial)
   if (!SUP) carregarMix().then(() => { if (S.rota === "inicio") render(); }, () => {});
   sb.from("acessos").insert({ user_id: P.id, tipo: "app" }).then(() => {}, () => {});
@@ -712,6 +861,8 @@
   // novidades: avisos a cada 1 min; dados a cada 5 min e ao voltar para o app
   let ultimoAviso = S.notifs[0]?.id || 0;
   setInterval(async () => {
+    const { data: topo } = await sb.from("notificacoes").select("id").eq("user_id", P.id).order("criado_em", { ascending: false }).limit(1);
+    if (!topo || !topo[0] || topo[0].id === ultimoAviso) return;
     await carregarAvisos();
     const novo = S.notifs[0];
     if (novo && novo.id !== ultimoAviso) {
