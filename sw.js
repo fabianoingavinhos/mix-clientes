@@ -1,6 +1,6 @@
 // Service worker do App de Campo: cache do "casco" do app e notificações push.
-const VERSAO = 'mix-campo-v2-5';
-const CASCO = ['app.html', 'app.css', 'app.js', 'app-calc.js', 'dados.js', 'style.css', 'common.js', 'config.js', 'manifest.webmanifest', 'icons/icon-192.png'];
+const VERSAO = 'mix-campo-v2-6';
+const CASCO = ['app.html', 'app.css', 'app.js', 'relatorio-comparativo.js', 'app-calc.js', 'dados.js', 'style.css', 'common.js', 'config.js', 'manifest.webmanifest', 'icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(VERSAO).then((c) => c.addAll(CASCO)).then(() => self.skipWaiting()));

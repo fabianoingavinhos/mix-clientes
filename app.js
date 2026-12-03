@@ -725,6 +725,80 @@
       S.comp = { meta: m.data, rows, em: Date.now() };
     } catch (e) { S.comp = { erro: e.message, em: Date.now() }; }
   }
+  // ---- Exportar o comparativo em PDF, um arquivo por vendedor (modelo "Vendas <mês> <ano> - VENDEDOR.pdf").
+  // Um vendedor: baixa o PDF. Um supervisor ou toda a equipe: baixa um .zip com uma pasta por supervisor.
+  // O jsPDF, o JSZip e o desenho do relatório (relatorio-comparativo.js) só são carregados quando alguém pede.
+  const LIBS_PDF = ["https://cdn.jsdelivr.net/npm/jspdf@4.2.1/dist/jspdf.umd.min.js", "relatorio-comparativo.js"];
+  const LIB_ZIP = "https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js";
+  const scripts = {};
+  const carregarScript = (src) => scripts[src] || (scripts[src] = new Promise((ok, falha) => {
+    const e = document.createElement("script"); e.src = src; e.onload = () => ok();
+    e.onerror = () => { delete scripts[src]; e.remove(); falha(new Error("Não consegui carregar o gerador de PDF. Verifique a internet e tente de novo.")); };
+    document.head.appendChild(e);
+  }));
+  function baixarArquivo(blob, nome) {
+    const url = URL.createObjectURL(blob), a = document.createElement("a");
+    a.href = url; a.download = nome; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+  const nomePasta = (n) => String(n || "Sem supervisor").replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim() || "Sem supervisor";
+  // escopo: { tipo: "vendedor", cod } | { tipo: "supervisor", cod } | { tipo: "todos" }
+  async function compExportar(escopo, botao) {
+    if (!S.comp || !S.comp.rows || S.exportando) return;
+    const rotulo = botao ? botao.textContent : "";
+    const avisar = (m) => { if (botao && botao.isConnected) botao.textContent = m; };
+    S.exportando = true; if (botao) botao.disabled = true; avisar("Preparando…");
+    try {
+      const todas = S.comp.rows, mesAtual = todas[0].mes_atual;
+      const porVend = new Map();
+      todas.forEach((r) => {
+        if (r.cod_vendedor == null) return;
+        if (escopo.tipo === "vendedor" && Number(r.cod_vendedor) !== Number(escopo.cod)) return;
+        if (escopo.tipo === "supervisor" && String(r.cod_supervisor ?? 0) !== String(escopo.cod)) return;
+        const k = Number(r.cod_vendedor);
+        if (!porVend.has(k)) porVend.set(k, { cod: k, vendedor: r.vendedor || "Vendedor " + k, supervisor: r.supervisor || "Sem supervisor", rows: [] });
+        porVend.get(k).rows.push(r);
+      });
+      const vends = [...porVend.values()].sort((a, b) => a.supervisor.localeCompare(b.supervisor, "pt-BR") || a.vendedor.localeCompare(b.vendedor, "pt-BR"));
+      if (!vends.length) throw new Error("Não há vendedores com movimento para exportar.");
+      for (const src of LIBS_PDF) await carregarScript(src);
+      const JsPDF = window.jspdf && window.jspdf.jsPDF;
+      if (!JsPDF || !window.MixRelComp) throw new Error("O gerador de PDF não carregou. Tente de novo.");
+      const geradoEm = new Date();
+      const pdfDe = (v) => MixRelComp.montar(JsPDF, { ...v, mesAtual, geradoEm });
+      if (vends.length === 1 && escopo.tipo === "vendedor") {
+        baixarArquivo(pdfDe(vends[0]).output("blob"), MixRelComp.nomeArquivo(vends[0].vendedor, mesAtual));
+        toast("PDF gerado: " + MixRelComp.nomeArquivo(vends[0].vendedor, mesAtual));
+        return;
+      }
+      await carregarScript(LIB_ZIP);
+      if (!window.JSZip) throw new Error("O compactador (.zip) não carregou. Tente de novo.");
+      const zip = new JSZip(), usados = new Set();
+      for (let i = 0; i < vends.length; i++) {
+        avisar(`Gerando ${i + 1} de ${vends.length}…`);
+        await new Promise((r) => setTimeout(r, 0));   // deixa a tela respirar entre um PDF e outro
+        const v = vends[i];
+        let caminho = `${nomePasta(v.supervisor)}/${MixRelComp.nomeArquivo(v.vendedor, mesAtual)}`;
+        if (usados.has(caminho.toLowerCase())) caminho = caminho.replace(/\.pdf$/, ` (${v.cod}).pdf`);   // dois vendedores com o mesmo nome
+        usados.add(caminho.toLowerCase());
+        zip.file(caminho, pdfDe(v).output("arraybuffer"));
+      }
+      avisar("Compactando…");
+      const base = MixRelComp.nomeArquivo("", mesAtual).replace(/ - .*$/, "");
+      const nomeZip = escopo.tipo === "supervisor" ? `${base} - ${nomePasta(vends[0].supervisor)}.zip` : `${base} - por supervisor.zip`;
+      baixarArquivo(await zip.generateAsync({ type: "blob", compression: "DEFLATE" }), nomeZip);
+      toast(`${vends.length} PDFs gerados em ${nomeZip}`);
+    } catch (e) { toast(e.message, "err"); }
+    finally { S.exportando = false; if (botao && botao.isConnected) { botao.disabled = false; botao.textContent = rotulo; } }
+  }
+  function ligarExportar(t) {
+    t.querySelectorAll("[data-exp]").forEach((b) => b.onclick = (e) => {
+      e.stopPropagation();
+      const tipo = b.dataset.exp;
+      compExportar(tipo === "vendedor" ? { tipo, cod: S.sel } : tipo === "supervisor" ? { tipo, cod: b.dataset.cod } : { tipo: "todos" }, b);
+    });
+  }
+
   function telaComparativo(t) {
     const recarregar = () => carregarComparativo().then(() => { if (S.rota === "comparativo") render(); });
     if (!S.comp) { t.innerHTML = `<div class="vazio">Carregando o comparativo…</div>`; recarregar(); return; }
@@ -755,26 +829,30 @@
         <div class="tile"><div class="l">Resultado: ${resultado}</div><div class="v" style="color:var(--${s.variacao < 0 ? "bad" : "ok"})">${sinal(s.variacao)}</div><div class="s">${pp(s.pct)} sobre o mesmo período de ${ay - 1}</div></div>
         <div class="tile"><div class="l">Ainda não compraram</div><div class="v">${s.aberto}<small> cliente(s)</small></div><div class="s">compraram ${brl(s.abertoValor)} em ${mesB}</div></div>
       </div>
-      <p class="muted" style="font-size:12.5px;margin:8px 2px">Venda líquida (faturado menos devoluções)${corte ? `, até ${corte}` : ""}. ${s.antFechado > 0 ? `O já vendido em ${mesA} equivale a ${pct(s.atual / s.antFechado)} de todo o ${mesB}.` : ""}</p>`;
+      <p class="muted" style="font-size:12.5px;margin:8px 2px">Venda líquida (faturado menos devoluções)${corte ? `, até ${corte}` : ""}. ${s.antFechado > 0 ? `O já vendido em ${mesA} equivale a ${pct(s.atual / s.antFechado)} de todo o ${mesB}.` : ""}</p>
+      <div class="acts" style="margin:0 2px 4px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">${SUP && !S.sel
+        ? `<button class="btn sm ghost" data-exp="todos">⬇ Baixar PDFs de todos (pasta por supervisor)</button><span class="muted" style="font-size:12.5px">Um PDF por vendedor, num arquivo .zip. Para um só, escolha o vendedor no topo.</span>`
+        : `<button class="btn sm ghost" data-exp="vendedor">⬇ Baixar PDF deste vendedor</button>`}</div>`;
 
     // Visão da equipe: supervisor -> vendedores (toque no vendedor para ver os clientes)
     if (SUP && !S.sel) {
       const sups = new Map();
       rows.forEach((r) => {
         const ks = r.cod_supervisor ?? 0, kv = r.cod_vendedor ?? 0;
-        if (!sups.has(ks)) sups.set(ks, { nome: r.supervisor || "Sem supervisor", rows: [], vends: new Map() });
+        if (!sups.has(ks)) sups.set(ks, { cod: ks, nome: r.supervisor || "Sem supervisor", rows: [], vends: new Map() });
         const g = sups.get(ks); g.rows.push(r);
         if (!g.vends.has(kv)) g.vends.set(kv, { cod: kv, nome: r.vendedor || "Sem vendedor", rows: [] });
         g.vends.get(kv).rows.push(r);
       });
       const blocos = [...sups.values()].map((g) => ({ ...g, s: compSoma(g.rows) })).sort((a, b) => a.s.variacao - b.s.variacao);
       t.innerHTML = topo + blocos.map((g) => `
-        <div class="ap-h">${esc(g.nome)} <span class="muted">${brl(g.s.atual)} · ${sinal(g.s.variacao)} (${pp(g.s.pct)})</span></div>
+        <div class="ap-h"><span>${esc(g.nome)} <button class="chip" data-exp="supervisor" data-cod="${esc(g.cod)}" title="Baixar um .zip com o PDF de cada vendedor deste supervisor" style="margin-left:6px">⬇ PDFs</button></span> <span class="muted">${brl(g.s.atual)} · ${sinal(g.s.variacao)} (${pp(g.s.pct)})</span></div>
         <div class="lst">${[...g.vends.values()].map((v) => ({ ...v, s: compSoma(v.rows) })).sort((a, b) => a.s.variacao - b.s.variacao).map((v) => `<div class="it" ${v.cod ? `data-cv="${v.cod}"` : ""}><div class="st ${cor(v.s.variacao)}">${v.s.variacao > 0 ? "▲" : v.s.variacao < 0 ? "▼" : "•"}</div><div class="bd">
           <div class="t">${esc(v.nome)}</div>
           <div class="d">${mesA} ${brl(v.s.atual)} · ${mesB} até o mesmo dia ${brl(v.s.antParcial)} · ${sinal(v.s.variacao)} (${pp(v.s.pct)})</div>
           <div class="d">${v.s.compraram}/${v.s.clientes} compraram · ${v.s.aberto} ainda não (${brl(v.s.abertoValor)} em ${mesB}) · ${v.s.queda} em queda</div></div><div class="rt">›</div></div>`).join("")}</div>`).join("");
       t.querySelectorAll("[data-cv]").forEach((x) => x.onclick = () => { S.sel = x.dataset.cv; LS.set("mc.sel", S.sel); casco(); render(); });
+      ligarExportar(t);
       return;
     }
 
@@ -795,6 +873,7 @@
       ${grupos.aberto.length ? `<div class="ap-h">● Ainda não compraram em ${mesA} <span class="muted">${grupos.aberto.length} · ${brl(s.abertoValor)} em ${mesB}</span></div>
         <div class="lst">${grupos.aberto.slice(0, LIM).map((r) => `<div class="it"><div class="st warn">●</div><div class="bd"><div class="t">${esc(r.cliente || "Cliente " + r.codcli)}</div><div class="d">Comprou ${brl(r.liq_ant_fechado)} em ${mesB}${tel(r.telefone)}</div></div></div>`).join("")}</div>
         ${grupos.aberto.length > LIM ? `<p class="muted" style="font-size:12.5px;margin:6px 2px">… e mais ${grupos.aberto.length - LIM} clientes, que somaram ${brl(grupos.aberto.slice(LIM).reduce((a, r) => a + (+r.liq_ant_fechado || 0), 0))} em ${mesB}.</p>` : ""}` : ""}`;
+    ligarExportar(t);
   }
 
   // ------------------------------------------------------------------ CANHOTOS DE ENTREGA (financeiro / cobrança)
