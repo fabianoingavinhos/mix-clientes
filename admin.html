@@ -902,6 +902,8 @@
     { id: "app_pedidos", rotina: "APP-PED", nome: "Pedidos do mês (positivação e faturamento)", destino: "App de campo · a cada 15 min", padrao: { ativo: true, supervisores: [2, 7, 9, 14, 17], intervalo_min: 15 } },
     { id: "app_geo", rotina: "APP-GEO", nome: "Localização das lojas (Winthor)", destino: "App de campo · presença automática", padrao: { ativo: true, supervisores: [2, 7, 9, 14, 17, 18], intervalo_min: 720 } },
     { id: "app_metas", rotina: "APP-META", nome: "Metas por vendedor (Winthor)", destino: "App de campo · alertas do supervisor", padrao: { ativo: true, supervisores: [2, 7, 9, 14, 17], intervalo_min: 360 } },
+    { id: "comparativo_mes", rotina: "COMP", nome: "Comparativo do mês (mês atual x mesmo mês do ano anterior)", destino: "App de campo · Comparativo do mês · a cada 60 min", padrao: { ativo: true, supervisores: [2, 7, 9, 14, 17], intervalo_min: 60 } },
+    { id: "titulos_vencidos", rotina: "TIT", nome: "Títulos vencidos por cliente", destino: "App de campo · ficha do cliente e fila de contato · a cada 2 h", padrao: { ativo: true, supervisores: [2, 7, 9, 14, 17], intervalo_min: 120 } },
   ];
   let integ = { cfg: null, agente: null, logs: [] };
   let integPoll = null;
@@ -1032,6 +1034,7 @@
       </div>
 
       ${cardAppCampo()}
+      ${cardTelegram()}
       ${cardFusion()}
       ${cardPromoVisita()}
       ${cardConector("promotor_rede", "Promotor na Rede — visitas, fotos e contagem", "Visitas do promotor do dia (chegada/saída), link das fotos e contagem de estoque das lojas.")}
@@ -1051,7 +1054,7 @@
       </div>`;
 
     el("igRecarregar").onclick = renderInteg;
-    ligarAppCampo(); ligarFusion(); ligarPromoVisita(); ligarConector("promotor_rede");
+    ligarAppCampo(); ligarFusion(); ligarPromoVisita(); ligarConector("promotor_rede"); ligarTelegram();
     el("igModo").onchange = () => { el("igIcBox").hidden = el("igModo").value !== "thick"; };
     el("igSalvarDb").onclick = () => salvarConexao().catch((e) => showMsg(el("igDbMsg"), e.message, "err"));
     el("igTestar").onclick = async () => {
@@ -1102,6 +1105,52 @@
 
   // ---------- Fusion: banco Oracle direto (entregas) ----------
   const FUSION_PADRAO = { host: "142.0.64.10", porta: 1521, servico: "C14OUE_137603_W_high.paas.oracle.com", servico_alt: "C14OUE_137603_W_low.paas.oracle.com", usuario: "", schema: "FUSIONT", dias: 15, intervalo_min: 5 };
+  // ---------- Telegram: robô que envia a agenda do dia, lembretes, entregas e relatórios ----------
+  // O token do robô é digitado aqui pelo administrador e cifrado neste navegador com a chave do agente.
+  function cardTelegram() {
+    const c = integ.cfg.telegram || {};
+    const DIAS = ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"];
+    return `<div class="card card-pad" style="margin-bottom:16px">
+        <div class="row" style="justify-content:space-between"><h2 style="margin:0">Telegram — avisos e acompanhamento da equipe</h2>${c.ativo && c.token_cifrado ? `<span class="badge ok">ligado</span>` : `<span class="badge gray">desligado</span>`}</div>
+        <p class="sub">O agente envia pelo robô da empresa tudo o que aparece no sino do sistema: agenda do dia de cada vendedor, lembretes, clientes que mudaram de faixa sem comprar, fechamento do dia do supervisor, entregas (com o texto pronto para o cliente) e o PDF do comparativo.
+          Crie o robô no Telegram conversando com <b>@BotFather</b> (comando /newbot) e cole aqui o token que ele entregar. Cada pessoa conecta o próprio Telegram pelo sino 🔔 do sistema.</p>
+        <div class="form-grid">
+          <div class="field" style="grid-column:1/-1"><label>Token do robô</label><input type="password" id="tgTok" autocomplete="new-password" placeholder="${c.token_cifrado ? "•••••• salvo (em branco = manter)" : "cole o token do @BotFather"}"></div>
+          <div class="field"><label>Agenda da manhã (vendedor)</label><input type="text" id="tgAgenda" value="${esc(c.agenda_hora || "07:15")}" placeholder="07:15"></div>
+          <div class="field"><label>Fechamento do dia (supervisor)</label><input type="text" id="tgFech" value="${esc(c.fechamento_hora || "18:00")}" placeholder="18:00"></div>
+          <div class="field"><label>PDF do comparativo: dia</label><select id="tgPdfDia">${DIAS.map((d, i) => `<option value="${i}" ${Number(c.pdf_dia ?? 1) === i ? "selected" : ""}>${d}</option>`).join("")}<option value="9" ${Number(c.pdf_dia) === 9 ? "selected" : ""}>não enviar</option></select></div>
+          <div class="field"><label>PDF do comparativo: hora</label><input type="text" id="tgPdfHora" value="${esc(c.pdf_hora || "07:30")}" placeholder="07:30"></div>
+          <div class="field"><label>Avisar mudança de faixa a partir de (R$/mês)</label><input type="number" id="tgMin" value="${esc(c.risco_minimo ?? 300)}"></div>
+          <div class="field"><label>Avisos de entrega no Telegram</label><select id="tgEnt"><option value="todas" ${c.entregas !== "problemas" ? "selected" : ""}>saída, entrega e problemas</option><option value="problemas" ${c.entregas === "problemas" ? "selected" : ""}>só problemas</option></select></div>
+          <div class="field"><label>&nbsp;</label><label class="chk"><input type="checkbox" id="tgAtivo" ${c.ativo ? "checked" : ""}> Ligado</label></div>
+        </div>
+        <div id="tgMsg"></div>
+        <div class="row" style="margin-top:6px"><button class="btn" id="tgSalvar">Salvar Telegram</button><span class="muted" id="tgRobo" style="font-size:13px;margin-left:10px"></span></div>
+      </div>`;
+  }
+  function ligarTelegram() {
+    sb.from("app_config").select("telegram_bot").eq("id", 1).maybeSingle().then(({ data }) => { if (data && data.telegram_bot && el("tgRobo")) el("tgRobo").textContent = "Robô no ar: @" + data.telegram_bot; });
+    el("tgSalvar").onclick = async () => {
+      const msg = el("tgMsg");
+      try {
+        const hora = (id, nome) => { const v = el(id).value.trim(); if (!/^([01]?\d|2[0-3]):[0-5]\d$/.test(v)) throw new Error(`${nome}: use o formato HH:MM.`); return v.padStart(5, "0"); };
+        const c = { ...(integ.cfg.telegram || {}), ativo: el("tgAtivo").checked, agenda_hora: hora("tgAgenda", "Agenda da manhã"), fechamento_hora: hora("tgFech", "Fechamento do dia"),
+          pdf_dia: Number(el("tgPdfDia").value), pdf_hora: hora("tgPdfHora", "Hora do PDF"), risco_minimo: Math.max(0, Number(el("tgMin").value) || 0), entregas: el("tgEnt").value };
+        const tok = el("tgTok").value.trim();
+        if (tok) {
+          if (!/^\d{6,}:[\w-]{30,}$/.test(tok)) throw new Error("Esse texto não parece um token de robô do Telegram (formato 123456:ABC...).");
+          if (!integ.agente?.chave_publica) throw new Error("Inicie o agente antes de salvar o token (ele é criptografado com a chave do agente).");
+          c.token_cifrado = await cifrarSenhaOracle(tok, integ.agente.chave_publica);
+        }
+        if (c.ativo && !c.token_cifrado) throw new Error("Cole o token do robô para ligar o Telegram.");
+        const { error } = await sb.from("integracao_config").update({ telegram: c, atualizado_em: new Date().toISOString() }).eq("id", 1);
+        if (error) throw new Error(/column|schema cache/i.test(error.message) ? "Execute antes o arquivo schema_acompanhamento.sql no Supabase." : error.message);
+        integ.cfg.telegram = c; el("tgTok").value = "";
+        showMsg(msg, c.ativo ? "Telegram salvo. Em até 1 minuto o agente liga o robô; o nome dele aparece aqui ao lado ao reabrir esta aba." : "Telegram salvo (desligado). Os avisos continuam só no sino do sistema.", "ok");
+      } catch (e) { showMsg(msg, e.message, "err"); }
+    };
+  }
+
   function cardFusion() {
     const c = { ...FUSION_PADRAO, ...(integ.cfg.fusion || {}) };
     const direto = c.modo === "oracle";

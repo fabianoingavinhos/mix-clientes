@@ -101,7 +101,33 @@
       S.offline = !!S.carregadoEm; S.erroCarga = S.carregadoEm ? null : e.message;
     }
     await carregarAvisos();
+    await carregarExtras();
   }
+
+  // ---- Acompanhamento: vínculo do Telegram, contatos registrados (60 dias) e títulos vencidos por cliente.
+  // Tudo opcional: se o banco ainda não tem essas tabelas, as telas seguem funcionando sem elas.
+  const X = { tg: null, tgCodigo: null, contatos: [], titulos: new Map(), v3m: null, ativ: null, semTabelas: false };
+  async function carregarExtras() {
+    if (FIN) return;
+    try {
+      const desde = new Date(Date.now() - 60 * 864e5).toISOString();
+      const [tg, contatos, meta] = await Promise.all([
+        sb.from("telegram_vinculos").select("chat_id,vinculado_em").eq("user_id", P.id).maybeSingle(),
+        tudo("contatos_cliente", "*", (q) => q.gte("criado_em", desde).order("id")),
+        sb.from("titulos_vencidos_meta").select("atualizado_em").eq("id", 1).maybeSingle()
+      ]);
+      X.semTabelas = !!(tg.error && /does not exist|schema cache|relation/i.test(tg.error.message));
+      X.tg = tg.data || null; X.contatos = contatos;
+      if (meta.data && meta.data.atualizado_em) {
+        const tit = await D.comVersao("titulos", meta.data.atualizado_em, () => tudo("titulos_vencidos", "codcli,qtd,valor,dias_atraso,mais_antigo,bloqueado"));
+        X.titulos = new Map(tit.map((x) => [Number(x.codcli), x]));
+      }
+    } catch (_) { /* sem rede: fica com o que já tinha */ }
+  }
+  const lembretes = () => X.contatos.filter((k) => k.user_id === P.id && k.retornar_em && k.retornar_em <= hoje() && !k.lembrete_feito_em).sort((a, b) => String(a.retornar_em).localeCompare(String(b.retornar_em)));
+  // o sino soma avisos não lidos e lembretes vencendo hoje
+  const pendencias = () => S.notifs.filter((n) => !n.lida_em).length + lembretes().length;
+  const tgLigado = () => !!(X.tg && X.tg.chat_id);
 
   async function carregarAvisos() {
     const { data } = await sb.from("notificacoes").select("*").eq("user_id", P.id).order("criado_em", { ascending: false }).limit(60);
@@ -246,12 +272,12 @@
   const nomePagina = (pg) => (PAGINAS.find((x) => x[0] === pg) || (pg.startsWith("admin.html") ? [0, "⚙️", "Administração"] : [0, "📄", pg]))[2];
   const ROTAS_CAMPO = [
     ["inicio", "🏠", "Início"], ["roteiro", "🗺️", "Roteiro do dia"], ["promotor", "📸", "Promotor"], ["entregas", "🚚", "Entregas"],
-    ["desempenho", "📊", "Desempenho"], ["comparativo", "📈", "Comparativo do mês"], ["oportunidades", "💡", "Oportunidades"]
+    ["desempenho", "📊", "Desempenho"], ["comparativo", "📈", "Comparativo do mês"], ["fila", "📞", "Clientes para contatar"], ["oportunidades", "💡", "Oportunidades"]
   ];
   function lateral() {
     const on = (r) => S.rota === r ? "on" : "";
     const link = (href, i, n, cls = "", extra = "") => `<a href="${href}" class="${cls}" ${extra}><span class="i">${i}</span><span>${n}</span></a>`;
-    const nl = S.notifs.filter((n) => !n.lida_em).length;
+    const nl = pendencias();
     const canhotos = PERM("canhotos") ? link("#canhotos", "📄", "Canhotos de entrega", on("canhotos")) : "";
     if (FIN) return `<aside class="side">
       <div class="side-top"><div class="mark">M</div><div><b>${esc(Mix.cfg.EMPRESA || "Mix Clientes")}</b><small>Financeiro</small></div></div>
@@ -284,7 +310,7 @@
     ["inicio", "🏠", "Início"], ["roteiro", "🗺️", "Roteiro"], ["promotor", "📸", "Promotor"], ["entregas", "🚚", "Entregas"], ["mais", "☰", "Mais"]
   ];
   function casco() {
-    const naoLidas = S.notifs.filter((n) => !n.lida_em).length;
+    const naoLidas = pendencias();
     const vs = vendedores();
     const PG = S.rota.startsWith("pg/");
     document.body.classList.toggle("modo-pg", PG);
@@ -293,7 +319,7 @@
         <div class="l1">
           <div class="mark">M</div>
           <div class="who"><b>${esc(P.nome)}</b><small>${esc(Mix.ROLE_LABEL[P.role] || P.role)} · ${new Date().toLocaleDateString("pt-BR", { weekday: "long", day: "2-digit", month: "2-digit" })}</small></div>
-          <button class="ic" id="btAvisos" title="Avisos">🔔${naoLidas ? `<span class="dot">${naoLidas}</span>` : ""}</button>
+          <button class="ic" id="btAvisos" title="Avisos, lembretes e mensagens">🔔${naoLidas ? `<span class="dot">${naoLidas}</span>` : ""}</button>
           <button class="ic" id="btAtual" title="Atualizar">⟳</button>
         </div>
         ${SUP && !FIN && !PG ? `<select id="selVend"><option value="">Toda a equipe (${vs.length} vendedores)</option>${vs.map(([c, n]) => `<option value="${c}" ${String(S.sel) === String(c) ? "selected" : ""}>${esc(n)} (${c})</option>`).join("")}</select>` : ""}
@@ -301,7 +327,7 @@
         ${faixaDados()}
       </header>
       <main class="ap-main" id="tela"></main>
-      <nav class="navb">${(FIN ? [["canhotos", "📄", "Canhotos"], ["mais", "☰", "Mais"]] : ROTAS).map(([id, i, n]) => `<a href="#${id}" data-r="${id}" class="${S.rota === id || (id === "mais" && (["desempenho", "comparativo", "oportunidades", "equipe", "avisos", ...(FIN ? [] : ["canhotos"])].includes(S.rota) || PG)) ? "on" : ""}"><span class="i">${i}</span>${n}${id === "entregas" && contEntregasProblema() ? `<span class="n">${contEntregasProblema()}</span>` : ""}</a>`).join("")}</nav>`;
+      <nav class="navb">${(FIN ? [["canhotos", "📄", "Canhotos"], ["mais", "☰", "Mais"]] : ROTAS).map(([id, i, n]) => `<a href="#${id}" data-r="${id}" class="${S.rota === id || (id === "mais" && (["desempenho", "comparativo", "fila", "oportunidades", "equipe", "avisos", ...(FIN ? [] : ["canhotos"])].includes(S.rota) || PG)) ? "on" : ""}"><span class="i">${i}</span>${n}${id === "entregas" && contEntregasProblema() ? `<span class="n">${contEntregasProblema()}</span>` : ""}</a>`).join("")}</nav>`;
     el("btAvisos").onclick = () => ir("avisos");
     el("sSair").onclick = (e) => { e.preventDefault(); try { localStorage.removeItem("mc2.perfil"); } catch (_) {} D.apagarTudo().then(() => Mix.logout(), () => Mix.logout()); };
     el("sSenha").onclick = (e) => { e.preventDefault(); Mix.trocarSenha(); };
@@ -344,7 +370,7 @@
     const t = el("tela"); if (!t) return;
     if (S.erroCarga) { t.innerHTML = `<div class="msg err">${esc(S.erroCarga)}</div>`; return; }
     if (S.rota.startsWith("pg/")) return telaPagina(t, S.rota.slice(3));
-    const f = { inicio: telaInicio, roteiro: telaRoteiro, promotor: telaPromotor, entregas: telaEntregas, mais: telaMais, desempenho: telaDesempenho, comparativo: telaComparativo, canhotos: telaCanhotos, oportunidades: telaOportunidades, equipe: telaEquipe, avisos: telaAvisos }[S.rota] || (FIN ? telaCanhotos : telaInicio);
+    const f = { inicio: telaInicio, roteiro: telaRoteiro, promotor: telaPromotor, entregas: telaEntregas, mais: telaMais, desempenho: telaDesempenho, comparativo: telaComparativo, fila: telaFila, canhotos: telaCanhotos, oportunidades: telaOportunidades, equipe: telaEquipe, avisos: telaAvisos }[S.rota] || (FIN ? telaCanhotos : telaInicio);
     f(t);
   }
 
@@ -356,7 +382,10 @@
     const pendentes = S.rotVend.filter((x) => doEscopo(x) && C.visitaEm(x, d) && !visitouPres(x.codcli, d)).sort((a, b) => (a.sequencia_visita ?? 999) - (b.sequencia_visita ?? 999));
     const alertasEstoque = alertasDeEstoque().length;
     const semGps = !LS.get("mc.gps", false) && !SUP;
+    const lemb = lembretes();
     t.innerHTML = `
+      ${lemb.length ? `<div class="banner" data-go="fila"><span>⏰</span><div><b>${lemb.length} lembrete(s) para hoje</b><small>${esc(lemb.slice(0, 3).map((k) => k.cliente || nomeCli(k.codcli)).join(" · "))}${lemb.length > 3 ? " …" : ""}</small></div></div>` : ""}
+      ${S.cfg.telegram_bot && !X.semTabelas && !tgLigado() ? `<div class="banner" data-go="avisos"><span>📲</span><div><b>Receba os avisos no Telegram</b><small>Agenda do dia, lembretes e entregas no seu celular. Toque para conectar.</small></div></div>` : ""}
       ${semGps ? `<div class="aviso-gps"><b>Ative a presença automática.</b> O app registra a visita sozinho quando você fica ${S.cfg.permanencia_min} min na loja — sem check-in.<br><button class="btn sm" id="btGps">Ativar localização</button></div>` : ""}
       ${novos.map((n) => `<div class="banner" data-n="${n.id}"><span>🔔</span><div><b>${esc(n.titulo)}</b><small>${esc((n.corpo || "").split("\n")[0])} · ${hm(n.criado_em)}</small></div></div>`).join("")}
       <div class="tiles">
@@ -522,7 +551,7 @@
       return;
     }
     t.innerHTML = `<div class="lst">
-      ${[["desempenho", "📊", "Desempenho", "Visitas presenciais × não visitadas, positivação"], ["comparativo", "📈", "Comparativo do mês", "Venda do mês x mesmo mês do ano passado, por cliente"], ["oportunidades", "💡", "Oportunidades e estoque", "Recompra atrasada e estoque baixo nas lojas"],
+      ${[["desempenho", "📊", "Desempenho", "Visitas presenciais × não visitadas, positivação"], ["comparativo", "📈", "Comparativo do mês", "Venda do mês x mesmo mês do ano passado, por cliente"], ["fila", "📞", "Clientes para contatar", "Lembretes, clientes em risco e quem ainda não comprou no mês"], ["oportunidades", "💡", "Oportunidades e estoque", "Recompra atrasada e estoque baixo nas lojas"],
          ...(SUP ? [["equipe", "👥", "Equipe", "Ranking de metas, visitas e positivação"]] : []),
          ...(PERM("canhotos") ? [["canhotos", "📄", "Canhotos de entrega", "Foto do canhoto pelo número da nota fiscal"]] : []), ["avisos", "🔔", "Avisos", "Resumos e atualizações recebidas"]]
         .map(([r, i, n, d]) => `<div class="it" data-go="${r}"><div class="st">${i}</div><div class="bd"><div class="t">${n}</div><div class="d">${d}</div></div><div class="rt">›</div></div>`).join("")}
@@ -692,6 +721,30 @@
         <div class="d">Positivação no mês ${posMes(r)} · visita→pedido ${txCv(cv)}</div>
         ${barra(r.pctMes)}</div></div>`).join("")}</div>`;
     t.querySelectorAll("[data-v]").forEach((x) => x.onclick = () => { S.sel = x.dataset.v; LS.set("mc.sel", S.sel); casco(); ir("inicio"); });
+    t.insertAdjacentHTML("afterbegin", `<div id="eqAtiv"></div>`);
+    pintarAtivacao();
+  }
+  // Ativação da equipe: quem entrou, quem conectou Telegram, notificação e localização, quem registra contato
+  async function pintarAtivacao() {
+    if (!X.ativ || Date.now() - X.ativ.em > 5 * 60e3) {
+      const { data, error } = await sb.rpc("equipe_ativacao");
+      if (error || !data) { X.ativ = { rows: null, em: Date.now() }; } else X.ativ = { rows: data, em: Date.now() };
+    }
+    const box = el("eqAtiv"); if (!box || !X.ativ.rows || S.rota !== "equipe") return;
+    const vs = X.ativ.rows.filter((u) => u.role === "vendedor"), n = vs.length || 1, ha7 = Date.now() - 7 * 864e5;
+    const entrou = (u) => u.ultimo_acesso && +new Date(u.ultimo_acesso) >= ha7;
+    const falta = (u) => [!u.ultimo_acesso ? "nunca entrou" : !entrou(u) ? `sem entrar há ${Math.round((Date.now() - +new Date(u.ultimo_acesso)) / 864e5)} dias` : "", !u.tem_telegram ? "sem Telegram" : "", !u.tem_push ? "sem notificação" : "", !(+u.presencas_7d) ? "sem presença na loja" : "", !(+u.contatos_7d) ? "sem contato registrado" : ""].filter(Boolean);
+    const cont = (f) => vs.filter(f).length;
+    const cobrar = vs.map((u) => ({ u, f: falta(u) })).filter((x) => x.f.length).sort((a, b) => b.f.length - a.f.length || a.u.nome.localeCompare(b.u.nome, "pt-BR"));
+    box.innerHTML = `<div class="ap-h">Ativação da equipe <span class="muted">${vs.length} vendedores · últimos 7 dias</span></div>
+      <div class="tiles">
+        <div class="tile"><div class="l">Entraram no sistema</div><div class="v">${cont(entrou)}<small>/${vs.length}</small></div>${barra(cont(entrou) / n)}</div>
+        <div class="tile"><div class="l">📲 Telegram conectado</div><div class="v">${cont((u) => u.tem_telegram)}<small>/${vs.length}</small></div>${barra(cont((u) => u.tem_telegram) / n)}</div>
+        <div class="tile"><div class="l">📍 Presença na loja</div><div class="v">${cont((u) => +u.presencas_7d > 0)}<small>/${vs.length}</small></div>${barra(cont((u) => +u.presencas_7d > 0) / n)}</div>
+        <div class="tile"><div class="l">✍ Registraram contato</div><div class="v">${cont((u) => +u.contatos_7d > 0)}<small>/${vs.length}</small></div>${barra(cont((u) => +u.contatos_7d > 0) / n)}</div>
+      </div>
+      ${cobrar.length ? `<details style="margin:8px 2px 0"${cobrar.length <= 12 ? " open" : ""}><summary class="muted" style="cursor:pointer;font-size:13px">Para cobrar (${cobrar.length})</summary>
+        <div class="lst" style="margin-top:6px">${cobrar.map(({ u, f }) => `<div class="it"><div class="st ${f.length >= 4 ? "bad" : "warn"}">${f.length}</div><div class="bd"><div class="t">${esc(u.nome)}</div><div class="d">${f.map(esc).join(" · ")}</div></div></div>`).join("")}</div></details>` : `<div class="msg ok" style="margin-top:8px">Toda a equipe está ativa.</div>`}`;
   }
 
   // ------------------------------------------------------------------ COMPARATIVO DO MÊS (v2)
@@ -876,6 +929,89 @@
     ligarExportar(t);
   }
 
+  // ------------------------------------------------------------------ CLIENTES PARA CONTATAR (fila de contato)
+  // Junta num lugar só quem o vendedor precisa procurar: lembretes, clientes que passaram de 30/60/90 dias sem
+  // comprar (ordenados pelo que costumam comprar) e quem comprou no mesmo mês do ano passado e ainda não comprou.
+  // Em cada cliente dá para registrar o contato; o supervisor vê quanto da fila foi trabalhado.
+  async function carregarV3m() {
+    if (X.v3m || X.v3mPedindo) return;
+    X.v3mPedindo = true;
+    try {
+      const m = await sb.from("vendas_3m_meta").select("atualizado_em").eq("id", 1).maybeSingle();
+      const rows = m.data && m.data.atualizado_em ? await D.comVersao("v3m", m.data.atualizado_em, () => tudo("vendas_3m", "codcli,media_vlr_3m")) : [];
+      X.v3m = new Map(rows.map((r) => [Number(r.codcli), +r.media_vlr_3m || 0]));
+    } catch (_) { X.v3m = new Map(); }
+    X.v3mPedindo = false;
+    if (S.rota === "fila") render();
+  }
+  const FAIXAS_RISCO = [["f30", "31 a 60 dias", 30, 60], ["f60", "61 a 90 dias", 60, 90], ["f90", "91 a 180 dias", 90, 180]];
+  function filaDe(cs) {
+    const set = new Set(cs.map(Number)), meu = (x) => set.has(Number(x.cod_vendedor));
+    const aberto = new Map((S.comp && S.comp.rows ? S.comp.rows : []).filter((r) => meu(r) && compClasse(r) === "aberto").map((r) => [Number(r.codcli), r]));
+    const ref = (codcli) => Math.max((X.v3m && X.v3m.get(Number(codcli))) || 0, +(aberto.get(Number(codcli)) || {}).liq_ant_fechado || 0);
+    const itens = new Map();
+    const por = (codcli) => { const k = Number(codcli); if (!itens.has(k)) { const c = S.cli.get(k) || { codcli: k }; itens.set(k, { codcli: k, c, ref: ref(k), tags: [] }); } return itens.get(k); };
+    S.clientes.filter(meu).forEach((c) => { const d = Number(c.dias_sem_comprar); const f = FAIXAS_RISCO.find((x) => d > x[2] && d <= x[3]); if (f) { const it = por(c.codcli); it.faixa = f[0]; it.dias = d; } });
+    aberto.forEach((r, k) => { const it = por(k); it.aberto = r; if (!it.c.cliente) it.c = { ...it.c, cliente: r.cliente, telefone: r.telefone, cod_vendedor: r.cod_vendedor, cod_supervisor: r.cod_supervisor }; });
+    const ha7 = new Date(Date.now() - 7 * 864e5).toISOString();
+    const contatos = X.contatos.filter(meu);
+    contatos.forEach((k) => { const it = itens.get(Number(k.codcli)); if (it && (!it.ult || k.criado_em > it.ult.criado_em)) it.ult = k; });
+    lembretes().forEach((k) => { if (meu(k) || set.has(Number((S.cli.get(k.codcli) || {}).cod_vendedor))) por(k.codcli).lembrete = k; });
+    const lista = [...itens.values()].sort((a, b) => (b.lembrete ? 1 : 0) - (a.lembrete ? 1 : 0) || b.ref - a.ref || (b.dias || 0) - (a.dias || 0));
+    const rec = contatos.filter((k) => k.criado_em >= ha7);
+    const virou = (k) => k.resultado === "pedido" || S.pedidos.some((p) => p.codcli === k.codcli && p.data >= String(k.criado_em).slice(0, 10));
+    return { lista, contatos7: rec.length, clientes7: new Set(rec.map((k) => k.codcli)).size, pedidos7: new Set(rec.filter(virou).map((k) => k.codcli)).size,
+      risco: lista.filter((i) => i.faixa).length, valorRisco: lista.filter((i) => i.faixa).reduce((a, i) => a + i.ref, 0), aberto: aberto.size };
+  }
+  function telaFila(t) {
+    carregarV3m();
+    if (!S.comp) carregarComparativo().then(() => { if (S.rota === "fila") render(); });
+    const semBanco = X.semTabelas ? `<div class="msg info">O registro de contatos e os lembretes ainda não foram criados no banco (schema_acompanhamento.sql). A lista abaixo já funciona.</div>` : "";
+    // visão da equipe: quanto da fila cada vendedor trabalhou
+    if (SUP && !S.sel) {
+      const linhas = vendedores().map(([c, n]) => ({ c, n, f: filaDe([c]) })).filter((l) => l.f.lista.length || l.f.contatos7).sort((a, b) => b.f.valorRisco - a.f.valorRisco);
+      const tot = filaDe(linhas.map((l) => l.c));
+      t.innerHTML = `${semBanco}
+        <div class="tiles">
+          <div class="tile"><div class="l">⚠️ Clientes em risco</div><div class="v">${tot.risco}</div><div class="s">31 a 180 dias sem comprar · costumam comprar ${brl(tot.valorRisco)}/mês</div></div>
+          <div class="tile"><div class="l">🎯 Ainda não compraram no mês</div><div class="v">${tot.aberto}</div><div class="s">compraram no mesmo mês do ano passado</div></div>
+          <div class="tile"><div class="l">✍ Clientes contatados em 7 dias</div><div class="v">${tot.clientes7}</div><div class="s">${tot.contatos7} contato(s) registrado(s)</div></div>
+          <div class="tile"><div class="l">🧾 Viraram pedido</div><div class="v">${tot.pedidos7}<small>${tot.clientes7 ? " · " + pct(tot.pedidos7 / tot.clientes7) : ""}</small></div><div class="s">dos clientes contatados</div></div>
+        </div>
+        <div class="ap-h">Por vendedor <span class="muted">toque para ver a fila</span></div>
+        <div class="lst">${linhas.map(({ c, n, f }) => `<div class="it" data-cv="${c}"><div class="st ${f.clientes7 ? "ok" : f.risco ? "bad" : ""}">${f.clientes7 || "0"}</div><div class="bd">
+          <div class="t">${esc(n)}</div>
+          <div class="d">${f.risco} em risco (${brl(f.valorRisco)}/mês) · ${f.aberto} ainda não compraram no mês</div>
+          <div class="d">${f.clientes7 ? `${f.clientes7} cliente(s) contatado(s) em 7 dias · ${f.pedidos7} virou(aram) pedido` : `<span style="color:var(--bad)">nenhum contato registrado em 7 dias</span>`}</div></div><div class="rt">›</div></div>`).join("") || `<div class="vazio">Nenhum cliente na fila.</div>`}</div>`;
+      t.querySelectorAll("[data-cv]").forEach((x) => x.onclick = () => { S.sel = x.dataset.cv; LS.set("mc.sel", S.sel); casco(); render(); });
+      return;
+    }
+    const f = filaDe(cods()), fl = S.filaFiltro || "todos";
+    const lista = f.lista.filter((i) => fl === "todos" || (fl === "lembrete" ? i.lembrete : fl === "aberto" ? i.aberto : i.faixa === fl));
+    const n = (k) => f.lista.filter((i) => (k === "lembrete" ? i.lembrete : k === "aberto" ? i.aberto : i.faixa === k)).length;
+    const LIM = 80;
+    t.innerHTML = `${semBanco}
+      <div class="tiles">
+        <div class="tile" data-ff="lembrete"><div class="l">⏰ Lembretes de hoje</div><div class="v">${n("lembrete")}</div><div class="s">retornos que você marcou</div></div>
+        <div class="tile" data-ff="todos"><div class="l">⚠️ Em risco</div><div class="v">${f.risco}</div><div class="s">31 a 180 dias sem comprar · ${brl(f.valorRisco)}/mês</div></div>
+        <div class="tile" data-ff="aberto"><div class="l">🎯 Ainda não compraram no mês</div><div class="v">${f.aberto}</div><div class="s">compraram no mesmo mês do ano passado</div></div>
+        <div class="tile"><div class="l">✍ Contatados em 7 dias</div><div class="v">${f.clientes7}</div><div class="s">${f.pedidos7} virou(aram) pedido</div></div>
+      </div>
+      <div class="chips" style="margin-top:10px">${[["todos", "Todos"], ["lembrete", "Lembretes"], ...FAIXAS_RISCO.map((x) => [x[0], x[1]]), ["aberto", "Não compraram no mês"]].map(([v, l]) => `<span class="chip ${fl === v ? "on" : ""}" data-ff="${v}">${l}${v === "todos" ? "" : " · " + n(v)}</span>`).join("")}</div>
+      <div class="lst">${lista.slice(0, LIM).map((i) => { const tit = X.titulos.get(i.codcli), tel = String(i.c.telefone || "").replace(/\D/g, ""); return `<div class="it"><div class="st ${i.lembrete ? "warn" : i.faixa === "f90" ? "bad" : i.faixa ? "warn" : ""}">${i.lembrete ? "⏰" : i.dias ? i.dias : "🎯"}</div><div class="bd" data-cli="${i.codcli}">
+          <div class="t">${esc(i.c.fantasia || i.c.cliente || "Cliente " + i.codcli)}</div>
+          <div class="d">${[i.dias ? `${i.dias} dias sem comprar` : "", i.ref ? `costuma comprar ${brl(i.ref)}/mês` : "", i.aberto ? `comprou ${brl(i.aberto.liq_ant_fechado)} no mesmo mês do ano passado` : ""].filter(Boolean).join(" · ")}</div>
+          ${i.lembrete ? `<div class="d"><b>Lembrete${i.lembrete.retornar_em < hoje() ? " atrasado" : ""}:</b> ${esc(i.lembrete.obs || "voltar a falar")} (${dm(i.lembrete.retornar_em)})</div>` : ""}
+          ${tit ? `<div class="d" style="color:var(--bad)">💳 ${fmtBRL.format(+tit.valor || 0)} vencido há ${tit.dias_atraso} dias${tit.bloqueado ? " · bloqueado" : ""}</div>` : ""}
+          ${i.ult ? `<div class="d">Último contato: ${dm(i.ult.criado_em)} · ${TIPO_CONTATO[i.ult.tipo] || "contato"} · ${RES_CONTATO[i.ult.resultado] || ""}</div>` : ""}
+          <div class="acts">${tel ? `<a class="chip" href="tel:${tel}">📞 ${esc(i.c.telefone)}</a>` : ""}<span class="chip" data-contato="${i.codcli}">✍ Registrar contato</span>${i.lembrete ? `<span class="chip" data-feito="${i.lembrete.id}">✔ Já resolvi</span>` : ""}</div>
+        </div></div>`; }).join("") || `<div class="vazio">${f.lista.length ? "Nenhum cliente neste filtro." : "Nenhum cliente na fila: carteira em dia."}</div>`}</div>
+      ${lista.length > LIM ? `<p class="muted" style="font-size:12.5px;margin:6px 2px">… e mais ${lista.length - LIM} clientes. Use os filtros para ver os demais.</p>` : ""}`;
+    t.querySelectorAll("[data-ff]").forEach((x) => x.onclick = () => { S.filaFiltro = x.dataset.ff; render(); });
+    t.querySelectorAll("[data-cli]").forEach((x) => x.onclick = (e) => { if (e.target.closest(".acts")) return; abrirLoja(+x.dataset.cli); });
+    ligarAcompanhamento(t);
+  }
+
   // ------------------------------------------------------------------ CANHOTOS DE ENTREGA (financeiro / cobrança)
   // A pessoa digita o número da NF; o pedido vai para a tabela canhoto_consultas e o agente do Winthor/Fusion
   // responde em alguns segundos com a entrega e a foto do canhoto, em qualquer data.
@@ -1017,11 +1153,92 @@
   }
 
   // ------------------------------------------------------------------ AVISOS
+  // Cartão do Telegram: quem ainda não conectou vê o botão; o código do link vale 1 dia e é gerado uma vez por sessão
+  async function prepararTelegram() {
+    if (!S.cfg.telegram_bot || X.semTabelas || tgLigado() || X.tgCodigo || X.tgPedindo) return;
+    X.tgPedindo = true;
+    const { data } = await sb.rpc("telegram_gerar_codigo");
+    X.tgPedindo = false;
+    if (data) { X.tgCodigo = data; if (S.rota === "avisos") render(); }
+  }
+  function blocoTelegram() {
+    if (!S.cfg.telegram_bot || X.semTabelas) return "";
+    if (tgLigado()) return `<div class="msg ok" style="display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap"><span>✔ Telegram conectado: a agenda do dia, os lembretes e os avisos também chegam por lá.</span><a href="#" id="tgSair" style="font-size:12.5px">desconectar</a></div>`;
+    return `<div class="card card-pad" style="margin-bottom:10px"><b>📲 Receba tudo isto também no Telegram</b>
+      <div class="muted" style="font-size:13px;margin:4px 0 10px">Agenda do dia, lembretes, entregas e resumos chegam no seu celular. Toque no botão, depois em <b>INICIAR</b> dentro do Telegram.</div>
+      ${X.tgCodigo ? `<a class="btn sm" id="tgIr" target="_blank" rel="noopener" href="https://t.me/${esc(S.cfg.telegram_bot)}?start=${esc(X.tgCodigo)}">Conectar Telegram</a> <a href="#" id="tgConferir" style="font-size:12.5px;margin-left:8px">já conectei</a>` : `<span class="muted" style="font-size:13px">Preparando o link…</span>`}</div>`;
+  }
+  async function conferirTelegram(tentativas) {
+    for (let i = 0; i < tentativas; i++) {
+      const { data } = await sb.from("telegram_vinculos").select("chat_id,vinculado_em").eq("user_id", P.id).maybeSingle();
+      if (data && data.chat_id) { X.tg = data; X.tgCodigo = null; toast("Telegram conectado."); casco(); render(); return true; }
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+    return false;
+  }
+  const RES_CONTATO = { pedido: "fez pedido", retornar: "voltar a falar", sem_interesse: "sem interesse agora", nao_atendeu: "não atendeu", outro: "outro" };
+  const TIPO_CONTATO = { ligacao: "ligação", visita: "visita", whatsapp: "WhatsApp", outro: "contato" };
+  const dm = (iso) => iso ? `${String(iso).slice(8, 10)}/${String(iso).slice(5, 7)}` : "";
+  function blocoLembretes() {
+    const l = lembretes();
+    if (!l.length) return "";
+    return `<div class="ap-h">⏰ Lembretes de hoje <span class="muted">${l.length}</span></div><div class="lst">${l.map((k) => `<div class="it"><div class="st warn">⏰</div><div class="bd" data-cli="${k.codcli}">
+        <div class="t">${esc(k.cliente || nomeCli(k.codcli))}</div>
+        <div class="d">${k.retornar_em < hoje() ? `<b style="color:var(--bad)">atrasado desde ${dm(k.retornar_em)}</b> · ` : ""}combinado em ${dm(k.criado_em)} (${TIPO_CONTATO[k.tipo] || "contato"})${k.obs ? " — " + esc(k.obs) : ""}</div>
+        <div class="acts"><span class="chip" data-contato="${k.codcli}">✍ Registrar contato</span><span class="chip" data-feito="${k.id}">✔ Já resolvi</span></div></div></div>`).join("")}</div>`;
+  }
+  function ligarAcompanhamento(t) {
+    t.querySelectorAll("[data-contato]").forEach((x) => x.onclick = (e) => { e.stopPropagation(); abrirContato(+x.dataset.contato); });
+    t.querySelectorAll("[data-feito]").forEach((x) => x.onclick = async (e) => {
+      e.stopPropagation();
+      const k = X.contatos.find((c) => c.id === +x.dataset.feito); if (!k) return;
+      const quando = new Date().toISOString();
+      const { error } = await sb.from("contatos_cliente").update({ lembrete_feito_em: quando }).eq("id", k.id);
+      if (error) return toast(error.message, "err");
+      k.lembrete_feito_em = quando; casco(); render();
+    });
+  }
+  // Registro do contato com o cliente (ligação, visita, WhatsApp) e, se for o caso, o lembrete para voltar
+  function abrirContato(codcli) {
+    const c = S.cli.get(codcli) || { codcli };
+    const depois = C.addDias(hoje(), 2);
+    folha(`<h3>Registrar contato</h3>
+      <div class="muted" style="font-size:13px;margin-bottom:10px">${esc(c.fantasia || c.cliente || "Cliente " + codcli)} · ${codcli}</div>
+      <form id="ctForm">
+        <div class="field"><label>Como foi o contato</label><div class="chips" id="ctTipo">${Object.entries({ ligacao: "📞 Ligação", visita: "🚶 Visita", whatsapp: "💬 WhatsApp" }).map(([v, l], i) => `<span class="chip ${i ? "" : "on"}" data-v="${v}">${l}</span>`).join("")}</div></div>
+        <div class="field"><label for="ctRes">Resultado</label><select id="ctRes">
+          <option value="pedido">Fez pedido</option><option value="retornar" selected>Voltar a falar outro dia</option><option value="sem_interesse">Sem interesse agora</option><option value="nao_atendeu">Não atendeu</option></select></div>
+        <div class="field" id="ctQuandoBox"><label for="ctQuando">Lembrar de voltar em</label><input type="date" id="ctQuando" value="${depois}" min="${hoje()}" style="padding:9px 12px;border:1px solid var(--line);border-radius:9px;font:inherit"></div>
+        <div class="field"><label for="ctObs">Observação (opcional)</label><textarea id="ctObs" rows="2" maxlength="300" style="width:100%;font:inherit;padding:9px 12px;border:1px solid var(--line);border-radius:9px;box-sizing:border-box" placeholder="ex.: estoque cheio, pediu para ligar na sexta"></textarea></div>
+        <div id="ctMsg"></div>
+        <button class="btn block" id="ctOk">Salvar contato</button>
+      </form>`);
+    let tipo = "ligacao";
+    el("ctTipo").querySelectorAll("[data-v]").forEach((x) => x.onclick = () => { tipo = x.dataset.v; el("ctTipo").querySelectorAll(".chip").forEach((y) => y.classList.toggle("on", y === x)); });
+    el("ctRes").onchange = () => { el("ctQuandoBox").hidden = el("ctRes").value !== "retornar" && el("ctRes").value !== "nao_atendeu"; };
+    el("ctForm").onsubmit = async (e) => {
+      e.preventDefault(); el("ctOk").disabled = true;
+      const res = el("ctRes").value, comData = !el("ctQuandoBox").hidden && el("ctQuando").value;
+      const linha = { codcli, cliente: c.fantasia || c.cliente || null, cod_vendedor: c.cod_vendedor ?? (SUP ? null : P.cod_vendedor), cod_supervisor: c.cod_supervisor ?? null,
+        tipo, resultado: res, retornar_em: comData || null, obs: el("ctObs").value.trim() || null };
+      const { data, error } = await sb.from("contatos_cliente").insert(linha).select("*").single();
+      if (error) { el("ctOk").disabled = false; return Mix.showMsg(el("ctMsg"), /does not exist|schema cache|relation/i.test(error.message) ? "O registro de contatos ainda não foi criado no banco (schema_acompanhamento.sql)." : error.message, "err"); }
+      // o contato novo resolve os lembretes antigos deste cliente
+      const abertos = X.contatos.filter((k) => k.user_id === P.id && k.codcli === codcli && k.retornar_em && !k.lembrete_feito_em);
+      if (abertos.length) { const quando = new Date().toISOString(); await sb.from("contatos_cliente").update({ lembrete_feito_em: quando }).in("id", abertos.map((k) => k.id)); abertos.forEach((k) => { k.lembrete_feito_em = quando; }); }
+      X.contatos.push(data); fecharFolha(); toast(comData ? `Contato salvo. Lembrete para ${dm(comData)}.` : "Contato salvo."); casco(); render();
+    };
+  }
+
   function telaAvisos(t) {
-    t.innerHTML = `<div class="lst">${S.notifs.map((n) => `<div class="it" data-n="${n.id}"><div class="st ${n.lida_em ? "" : "warn"}">${{ entrega: "🚚", promotor: "📸", estoque: "⚠️", resumo: "📋", meta: "🎯" }[n.tipo] || "🔔"}</div>
+    prepararTelegram();
+    t.innerHTML = `${blocoTelegram()}${blocoLembretes()}${lembretes().length ? `<div class="ap-h">🔔 Avisos</div>` : ""}<div class="lst">${S.notifs.map((n) => `<div class="it" data-n="${n.id}"><div class="st ${n.lida_em ? "" : "warn"}">${{ entrega: "🚚", promotor: "📸", estoque: "⚠️", resumo: "📋", meta: "🎯", agenda: "🗓️", risco: "🚨", fechamento: "🏁", relatorio: "📊" }[n.tipo] || "🔔"}</div>
       <div class="bd"><div class="t">${esc(n.titulo)}</div><div class="d">${esc((n.corpo || "").split("\n")[0])}</div></div><div class="rt">${new Date(n.criado_em).toLocaleDateString("pt-BR").slice(0, 5)}<br>${hm(n.criado_em)}</div></div>`).join("") || `<div class="vazio">Nenhum aviso ainda.</div>`}</div>
       ${S.notifs.some((n) => !n.lida_em) ? `<p style="text-align:center"><button class="btn ghost sm" id="lerTodos">Marcar todos como lidos</button></p>` : ""}`;
-    ligarCliques(t);
+    ligarCliques(t); ligarAcompanhamento(t);
+    el("tgIr")?.addEventListener("click", () => { conferirTelegram(40); });
+    el("tgConferir")?.addEventListener("click", async (e) => { e.preventDefault(); if (!(await conferirTelegram(1))) toast("Ainda não chegou. No Telegram, toque em INICIAR na conversa com o robô.", "err"); });
+    el("tgSair")?.addEventListener("click", async (e) => { e.preventDefault(); await sb.rpc("telegram_desvincular"); X.tg = null; X.tgCodigo = null; render(); });
     el("lerTodos")?.addEventListener("click", async () => { await sb.from("notificacoes").update({ lida_em: new Date().toISOString() }).eq("user_id", P.id).is("lida_em", null); await carregarAvisos(); casco(); render(); });
   }
   async function abrirAviso(id) {
@@ -1040,6 +1257,8 @@
     const peds = pedidosDe(codcli).sort((a, b) => String(b.data).localeCompare(String(a.data))).slice(0, 5);
     const pv = S.promVisitas.filter((v) => v.codcli === codcli).sort((a, b) => String(b.data).localeCompare(String(a.data)))[0];
     const ents = S.entregas.filter((e) => e.codcli === codcli).slice(0, 5);
+    const tit = X.titulos.get(Number(codcli));
+    const conts = X.contatos.filter((k) => k.codcli === codcli).sort((a, b) => String(b.criado_em).localeCompare(String(a.criado_em))).slice(0, 4);
     const end = [c.endereco, c.numero, c.bairro, c.cidade, c.uf].filter(Boolean).join(", ");
     const maps = g ? `https://www.google.com/maps/search/?api=1&query=${g.lat},${g.lng}` : end ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(end)}` : null;
     folha(`<h3>${esc(c.fantasia || c.cliente || "Cliente " + codcli)}</h3>
@@ -1049,11 +1268,14 @@
         ${c.telefone ? `<a class="chip" href="tel:${esc(String(c.telefone).replace(/\D/g, ""))}">📞 Ligar</a>` : ""}
         ${maps ? `<a class="chip" href="${maps}" target="_blank" rel="noopener">🧭 Rota</a>` : ""}
         <a class="chip" href="#pg/index.html?cli=${codcli}">🧾 Mix do cliente</a>
+        <span class="chip" id="fContato">✍ Registrar contato</span>
         ${pv && ((pv.fotos || []).length || (pv.contagem || []).length) ? `<span class="chip" id="fPv">📸 Visita do promotor</span>` : ""}
       </div>
       ${!g || g.origem === "aprendido" ? `<div class="aviso-gps">${g ? "Localização aprendida no app." : "<b>Loja sem localização.</b> Sem ela o app não registra a visita presencial."}<br><button class="btn sm" id="salvarGeo">📍 Estou na loja — salvar localização</button> <span class="muted" id="geoMsg" style="font-size:12px"></span></div>` : ""}
       <table class="mini"><tbody>
+        ${tit ? `<tr><th>Títulos vencidos</th><td style="color:var(--bad)"><b>${fmtBRL.format(+tit.valor || 0)}</b> · ${tit.qtd} título(s) · mais antigo há ${tit.dias_atraso} dias${tit.bloqueado ? " · <b>cliente bloqueado</b>" : ""}</td></tr>` : ""}
         <tr><th>Última compra</th><td>${fmtDate(c.ultima_compra)}${c.dias_sem_comprar != null ? ` (${c.dias_sem_comprar} dias)` : ""}</td></tr>
+        <tr><th>Contatos</th><td>${conts.map((k) => `${dm(k.criado_em)} · ${TIPO_CONTATO[k.tipo] || "contato"} · ${RES_CONTATO[k.resultado] || k.resultado}${k.retornar_em && !k.lembrete_feito_em ? ` (voltar ${dm(k.retornar_em)})` : ""}${k.obs ? ` — ${esc(k.obs)}` : ""}`).join("<br>") || "—"}</td></tr>
         <tr><th>Visitas presenciais</th><td>${pres.map((p) => `${fmtDate(p.data).slice(0, 5)} ${hm(p.inicio)} (${dur(p.duracao_seg)})`).join("<br>") || "—"}</td></tr>
         <tr><th>Pedidos no mês</th><td>${peds.map((p) => `${fmtDate(p.data).slice(0, 5)} · ${brl(p.valor)}${p.posicao ? " · " + esc(p.posicao) : ""}`).join("<br>") || "—"}</td></tr>
         <tr><th>Última visita do promotor</th><td>${pv ? `${fmtDate(pv.data).slice(0, 5)} · ${rotPromStatus(pv.status)}${pv.checkin ? ` · ${hm(pv.checkin)}${pv.checkout ? "–" + hm(pv.checkout) : ""}` : ""}${pv.justificativa ? ` · ${esc(pv.justificativa)}` : ""}${pv.promotor ? `<br><span class="muted">${esc(pv.promotor)}</span>` : ""}${(pv.fotos || []).length ? ` · <a href="#" id="fPv2">📷 ${(pv.fotos || []).length} foto(s)</a>` : ""}` : "—"}</td></tr>
@@ -1061,6 +1283,7 @@
       </tbody></table>
       ${pv && (pv.contagem || []).length ? `<h3 style="margin-top:14px">Contagem do promotor (${fmtDate(pv.data)})</h3>${tabelaContagem(pv)}` : ""}`);
     el("fPv")?.addEventListener("click", () => abrirPromotor(pv.chave, "fotos"));
+    el("fContato")?.addEventListener("click", () => abrirContato(codcli));
     el("fPv2")?.addEventListener("click", (e) => { e.preventDefault(); abrirPromotor(pv.chave, "fotos"); });
     el("salvarGeo")?.addEventListener("click", async () => {
       const m = el("geoMsg");
