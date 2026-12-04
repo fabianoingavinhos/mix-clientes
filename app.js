@@ -950,9 +950,9 @@
     const aberto = new Map((S.comp && S.comp.rows ? S.comp.rows : []).filter((r) => meu(r) && compClasse(r) === "aberto").map((r) => [Number(r.codcli), r]));
     const ref = (codcli) => Math.max((X.v3m && X.v3m.get(Number(codcli))) || 0, +(aberto.get(Number(codcli)) || {}).liq_ant_fechado || 0);
     const itens = new Map();
-    const por = (codcli) => { const k = Number(codcli); if (!itens.has(k)) { const c = S.cli.get(k) || { codcli: k }; itens.set(k, { codcli: k, c, ref: ref(k), tags: [] }); } return itens.get(k); };
+    const por = (codcli) => { const k = Number(codcli); if (!itens.has(k)) { const c = S.cli.get(k) || { codcli: k }; itens.set(k, { codcli: k, c, ref: ref(k), media: (X.v3m && X.v3m.get(k)) || 0 }); } return itens.get(k); };
     S.clientes.filter(meu).forEach((c) => { const d = Number(c.dias_sem_comprar); const f = FAIXAS_RISCO.find((x) => d > x[2] && d <= x[3]); if (f) { const it = por(c.codcli); it.faixa = f[0]; it.dias = d; } });
-    aberto.forEach((r, k) => { const it = por(k); it.aberto = r; if (!it.c.cliente) it.c = { ...it.c, cliente: r.cliente, telefone: r.telefone, cod_vendedor: r.cod_vendedor, cod_supervisor: r.cod_supervisor }; });
+    aberto.forEach((r, k) => { const it = por(k); it.aberto = r; if (!it.c.cliente) it.c = { ...it.c, cliente: r.cliente, telefone: r.telefone, cod_vendedor: r.cod_vendedor, cod_supervisor: r.cod_supervisor }; else if (!it.c.telefone && r.telefone) it.c = { ...it.c, telefone: r.telefone }; });
     const ha7 = new Date(Date.now() - 7 * 864e5).toISOString();
     const contatos = X.contatos.filter(meu);
     contatos.forEach((k) => { const it = itens.get(Number(k.codcli)); if (it && (!it.ult || k.criado_em > it.ult.criado_em)) it.ult = k; });
@@ -973,7 +973,7 @@
       const tot = filaDe(linhas.map((l) => l.c));
       t.innerHTML = `${semBanco}
         <div class="tiles">
-          <div class="tile"><div class="l">⚠️ Clientes em risco</div><div class="v">${tot.risco}</div><div class="s">31 a 180 dias sem comprar · costumam comprar ${brl(tot.valorRisco)}/mês</div></div>
+          <div class="tile"><div class="l">⚠️ Clientes em risco</div><div class="v">${tot.risco}</div><div class="s">31 a 180 dias sem comprar · valem cerca de ${brl(tot.valorRisco)}/mês</div></div>
           <div class="tile"><div class="l">🎯 Ainda não compraram no mês</div><div class="v">${tot.aberto}</div><div class="s">compraram no mesmo mês do ano passado</div></div>
           <div class="tile"><div class="l">✍ Clientes contatados em 7 dias</div><div class="v">${tot.clientes7}</div><div class="s">${tot.contatos7} contato(s) registrado(s)</div></div>
           <div class="tile"><div class="l">🧾 Viraram pedido</div><div class="v">${tot.pedidos7}<small>${tot.clientes7 ? " · " + pct(tot.pedidos7 / tot.clientes7) : ""}</small></div><div class="s">dos clientes contatados</div></div>
@@ -1000,7 +1000,7 @@
       <div class="chips" style="margin-top:10px">${[["todos", "Todos"], ["lembrete", "Lembretes"], ...FAIXAS_RISCO.map((x) => [x[0], x[1]]), ["aberto", "Não compraram no mês"]].map(([v, l]) => `<span class="chip ${fl === v ? "on" : ""}" data-ff="${v}">${l}${v === "todos" ? "" : " · " + n(v)}</span>`).join("")}</div>
       <div class="lst">${lista.slice(0, LIM).map((i) => { const tit = X.titulos.get(i.codcli), tel = String(i.c.telefone || "").replace(/\D/g, ""); return `<div class="it"><div class="st ${i.lembrete ? "warn" : i.faixa === "f90" ? "bad" : i.faixa ? "warn" : ""}">${i.lembrete ? "⏰" : i.dias ? i.dias : "🎯"}</div><div class="bd" data-cli="${i.codcli}">
           <div class="t">${esc(i.c.fantasia || i.c.cliente || "Cliente " + i.codcli)}</div>
-          <div class="d">${[i.dias ? `${i.dias} dias sem comprar` : "", i.ref ? `costuma comprar ${brl(i.ref)}/mês` : "", i.aberto ? `comprou ${brl(i.aberto.liq_ant_fechado)} no mesmo mês do ano passado` : ""].filter(Boolean).join(" · ")}</div>
+          <div class="d">${[i.dias ? `${i.dias} dias sem comprar` : "", i.media ? `média de ${brl(i.media)}/mês nos últimos 3 meses` : "", i.aberto ? `comprou ${brl(i.aberto.liq_ant_fechado)} no mesmo mês do ano passado` : ""].filter(Boolean).join(" · ")}</div>
           ${i.lembrete ? `<div class="d"><b>Lembrete${i.lembrete.retornar_em < hoje() ? " atrasado" : ""}:</b> ${esc(i.lembrete.obs || "voltar a falar")} (${dm(i.lembrete.retornar_em)})</div>` : ""}
           ${tit ? `<div class="d" style="color:var(--bad)">💳 ${fmtBRL.format(+tit.valor || 0)} vencido há ${tit.dias_atraso} dias${tit.bloqueado ? " · bloqueado" : ""}</div>` : ""}
           ${i.ult ? `<div class="d">Último contato: ${dm(i.ult.criado_em)} · ${TIPO_CONTATO[i.ult.tipo] || "contato"} · ${RES_CONTATO[i.ult.resultado] || ""}</div>` : ""}
