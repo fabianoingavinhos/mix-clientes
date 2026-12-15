@@ -125,4 +125,11 @@ body.modo-pg .ap-main { max-width: none; padding: 10px 10px 0; }
 .monbar .b u { position: absolute; bottom: -16px; left: 0; right: 0; text-align: center; font-size: 9.5px; color: var(--muted); text-decoration: none; }
 .it.sub { background: #f7f8fa; padding-left: 26px; }
 .it[data-md], .it[data-mot] { cursor: pointer; }
+.dlt { font-size: 12px; font-weight: 650; color: var(--muted); white-space: nowrap; } .dlt.up { color: var(--ok); } .dlt.dn { color: var(--bad); }
+.tx-ok { color: var(--ok); } .tx-warn { color: var(--warn); } .tx-bad { color: var(--bad); }
+.monf { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 0 0 10px; }
+.monf input { flex: 1; min-width: 160px; max-width: 320px; border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px; font-size: 13.5px; background: #fff; }
+.monfp { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px 12px; margin: 0 0 12px; box-shadow: var(--shadow); }
+.monfp .l { font-size: 12px; color: var(--muted); margin: 8px 0 6px; } .monfp select { border: 1px solid var(--line); border-radius: 9px; padding: 6px 9px; font-size: 13.5px; background: #fff; }
+.chips.wrap { flex-wrap: wrap; overflow: visible; }
 @media (min-width: 700px) { .tiles:has(.tile:nth-child(6):last-child) { grid-template-columns: repeat(3, 1fr); } }
