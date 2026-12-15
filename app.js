@@ -1111,6 +1111,39 @@
       </div>
       ${escopo.prob ? monProbHtml(escopo) : ""}`;
   }
+  // Produtividade e devoluções por dia da semana: mostra quais dias são mais críticos
+  const DIAS_L = ["Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado"];
+  function monSemana(base, evBase, m) {
+    const linhas = [1, 2, 3, 4, 5, 6, 0].map((d) => {
+      const rows = base.filter((x) => monDow(x.dia) === d), r = monResumo(rows), e = monResumoEv((evBase || []).filter((x) => monDow(x.dia) === d));
+      const datas = new Set(rows.filter((x) => x.entregas > 0).map((x) => x.dia)).size;
+      const pSem = r.saidas ? r.abertas / r.saidas : null;
+      return { d, r, e, datas, porData: datas ? r.entregas / datas : 0, pSem };
+    }).filter((l) => l.r.entregas || l.r.saidas || l.e.insucesso);
+    if (linhas.length < 2) return "";
+    const comEnt = linhas.filter((l) => l.r.entregas && l.datas), temEv = !!evBase && linhas.some((l) => l.e.tem);
+    const mx = (f) => Math.max(0, ...linhas.map(f)), mxMedia = mx((l) => l.r.media), mxIns = mx((l) => l.e.pInsucesso || 0), mxSem = mx((l) => l.pSem || 0);
+    const pior = (f, menor) => { const c = comEnt.filter((l) => f(l) != null && l.datas >= 3); if (c.length < 2) return null; return c.reduce((a, b) => (menor ? f(b) < f(a) : f(b) > f(a)) ? b : a).d; };
+    const piorProd = pior((l) => l.r.media, true), melhorProd = pior((l) => l.r.media, false);
+    const cIns = linhas.filter((l) => l.e.app_entregas + l.e.insucesso >= 20 && l.e.insucesso), piorIns = cIns.length ? cIns.reduce((a, b) => b.e.pInsucesso > a.e.pInsucesso ? b : a).d : null;
+    const cSem = linhas.filter((l) => l.r.saidas >= 20 && l.r.abertas), piorSem = cSem.length ? cSem.reduce((a, b) => b.pSem > a.pSem ? b : a).d : null;
+    const barra = (v, max, cls) => `<span class="sbar"><i class="${cls}" style="width:${max ? Math.max(2, Math.round(v / max * 100)) : 0}%"></i></span>`;
+    const resumo = [melhorProd != null && melhorProd !== piorProd ? `<b>${DIAS_L[melhorProd]}</b> é o dia mais produtivo e <b class="tx-bad">${DIAS_L[piorProd]}</b> o menos (entregas por motorista)` : "",
+      piorIns != null ? `<b class="tx-bad">${DIAS_L[piorIns]}</b> tem a maior taxa de adiamento e devolução` : "", piorSem != null ? `<b class="tx-bad">${DIAS_L[piorSem]}</b> é o dia em que mais entregas saem e ficam sem baixa` : ""].filter(Boolean).join(" · ");
+    return `<div class="ap-h">Por dia da semana <span class="muted">toque no dia para filtrar a tela</span></div>
+      ${resumo ? `<p class="muted" style="font-size:13px;margin:0 2px 8px">${resumo}.</p>` : ""}
+      <div class="card semtab"><table>
+        <tr><th>Dia</th><th title="quantas datas desse dia da semana tiveram entrega no período">Datas</th><th>Entregas por data</th><th>Por motorista</th><th>Clientes/hora</th>${temEv ? `<th>Valor por data</th><th>Adiadas</th><th>Devolvidas</th><th>% adiada ou devolvida</th>` : ""}<th>% sem baixa</th></tr>
+        ${linhas.map((l) => `<tr data-fd="${l.d}" class="${m.fDow.includes(l.d) ? "on" : ""}">
+          <td><b>${DIAS_L[l.d]}</b></td><td>${l.datas}</td><td>${dec1(l.porData)}</td>
+          <td class="${l.d === piorProd ? "tx-bad" : l.d === melhorProd ? "tx-ok" : ""}">${barra(l.r.media, mxMedia, "b1")}<b>${dec1(l.r.media)}</b></td>
+          <td>${l.r.ritmo ? dec1(l.r.ritmo) : "—"}</td>
+          ${temEv ? `<td>${l.datas && l.e.valor ? brl(l.e.valor / l.datas) : "—"}</td><td>${l.e.adiadas || "—"}</td><td>${l.e.devolvidas || "—"}</td>
+          <td class="${l.d === piorIns ? "tx-bad" : ""}">${l.e.pInsucesso == null ? "—" : barra(l.e.pInsucesso, mxIns, "b2") + `<b>${dec1(l.e.pInsucesso * 100)}%</b>`}</td>` : ""}
+          <td class="${l.d === piorSem ? "tx-bad" : ""}">${l.pSem == null ? "—" : barra(l.pSem, mxSem, "b3") + `<b>${pct(l.pSem)}</b>`}</td></tr>`).join("")}
+      </table></div>
+      <p class="muted" style="font-size:12px;margin:6px 2px 0">Entregas, clientes/hora e valor contam pelo dia da baixa; adiadas e devolvidas pelo dia do registro; % sem baixa pelo dia da saída (inclui as de hoje e de ontem ainda em andamento). “Por motorista” = entregas ÷ dias de trabalho de cada motorista.</p>`;
+  }
   async function monAbrirProb(mot) {
     const m = S.mon; m.prob = !m.prob; m.probRows = null; m.probErro = null; render();
     if (!m.prob) return;
@@ -1293,6 +1326,7 @@
         ${monBlocoEv(evBase && monResumoEv(evBase), evAntBase && monResumoEv(evAntBase), r, m)}
         ${meses.size > 1 ? `<div class="ap-h">Por mês</div><div class="lst">${[...meses.entries()].map(([k, l]) => { const x = monResumo(l); return `<div class="it"><div class="st info">${MESES_C[+k.slice(5) - 1]}</div><div class="bd"><div class="t">${fmtInt.format(x.entregas)} entregas · ${fmtInt.format(x.paradas)} clientes</div><div class="d">${x.dias} dia(s) · ${dec1(x.media)} entregas/dia · ${monRitmoTxt(x)} · ${x.pMesmo == null ? "—" : pct(x.pMesmo)} no dia da saída · ${x.pCanhoto == null ? "—" : pct(x.pCanhoto)} com canhoto</div></div></div>`; }).join("")}</div>` : ""}
         ${monBarras(rows, ini, fim)}
+        ${monSemana(m.dados.filter((x) => x.motorista === m.mot && (!m.fVeic || monPassa(Object.assign({}, m, { fDow: [] }), true)(x))), m.ev && !m.fVeic ? m.ev.filter((x) => x.motorista === m.mot) : null, m)}
         <div class="ap-h">Dia a dia <span class="muted">toque para ver as entregas</span></div>
         <div class="lst">${rows.filter((x) => x.entregas || x.saidas).map((x) => { const a = tmin(x.primeira), b = tmin(x.ultima), rit = x.paradas >= 3 && b - a >= 60 ? (x.paradas - 1) / ((b - a) / 60) : null; return `<div class="it" data-md="${x.dia}"><div class="st ${x.entregas ? "ok" : "warn"}">${x.dia.slice(8)}</div><div class="bd">
             <div class="t">${dm(x.dia)} (${diaSem(x.dia)}) · ${x.entregas} entrega(s)${x.paradas ? ` em ${x.paradas} cliente(s)` : ""}</div>
@@ -1321,6 +1355,7 @@
       ${semApp.length ? `<div class="msg info" style="margin-top:10px">⚠ Sem nenhuma baixa no aplicativo no período: ${semApp.map((l) => `${esc(l.nome)} (${l.r.saidas} entregas)`).join(", ")}.</div>` : ""}
       ${monAvisoLote(T) ? `<div class="msg info" style="margin-top:10px">⚠ ${pct(T.pLote)} dos clientes foram baixados menos de 2 minutos depois do anterior (várias baixas de uma vez). Onde isso acontece, horário e ritmo ficam pouco confiáveis — veja por motorista.</div>` : ""}
       ${monBarras(base, ini, fim)}
+      ${monSemana(m.dados.filter(monPassa(Object.assign({}, m, { fDow: [] }), false)), m.ev && !m.fVeic ? m.ev.filter((x) => !m.fMot.length || m.fMot.includes(x.motorista)) : null, m)}
       <div class="ap-h">Motoristas <button class="chip" id="monCsv">⬇ Baixar planilha</button></div>
       <div class="chips">${MON_ORD.map(([v, l]) => `<span class="chip ${m.ordem === v ? "on" : ""}" data-mo="${v}">${l}</span>`).join("")}</div>
       <div class="lst">${linhas.map(({ nome, r }, i) => `<div class="it" data-mot="${esc(nome)}"><div class="st ${!r.entregas ? "bad" : i < 3 && m.ordem !== "sembaixa" ? "ok" : ""}">${i + 1}</div><div class="bd">
