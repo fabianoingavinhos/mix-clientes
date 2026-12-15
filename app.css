@@ -117,3 +117,12 @@ body.modo-pg .ap-main { max-width: none; padding: 10px 10px 0; }
 /* v2: situação dos dados */
 .ap-faixa { font-size: 11.5px; margin-top: 6px; opacity: .75; }
 .ap-faixa.alerta { opacity: 1; background: #ffd24d; color: #4a2a00; border-radius: 8px; padding: 6px 9px; font-weight: 600; }
+
+/* monitor de entregas */
+.monbar { display: flex; align-items: flex-end; gap: 2px; height: 130px; padding: 12px 10px 20px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); }
+.monbar .b { flex: 1; min-width: 0; height: 100%; display: flex; align-items: flex-end; position: relative; }
+.monbar .b i { display: block; width: 100%; min-height: 1px; background: var(--brand); border-radius: 3px 3px 0 0; opacity: .85; }
+.monbar .b u { position: absolute; bottom: -16px; left: 0; right: 0; text-align: center; font-size: 9.5px; color: var(--muted); text-decoration: none; }
+.it.sub { background: #f7f8fa; padding-left: 26px; }
+.it[data-md], .it[data-mot] { cursor: pointer; }
+@media (min-width: 700px) { .tiles:has(.tile:nth-child(6):last-child) { grid-template-columns: repeat(3, 1fr); } }
