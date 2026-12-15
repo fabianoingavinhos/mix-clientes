@@ -1122,12 +1122,12 @@
     }).filter((l) => l.r.entregas || l.r.saidas || l.e.insucesso);
     if (linhas.length < 2) return "";
     const comEnt = linhas.filter((l) => l.r.entregas && l.datas), temEv = !!evBase && linhas.some((l) => l.e.tem);
-    const mx = (f) => Math.max(0, ...linhas.map(f)), mxMedia = mx((l) => l.r.media), mxIns = mx((l) => l.e.pInsucesso || 0), mxSem = mx((l) => l.pSem || 0);
+    const mx = (f) => Math.max(0, ...linhas.filter((l) => l.datas >= 3 || linhas.every((x) => x.datas < 3)).map(f)), mxMedia = mx((l) => l.r.media), mxIns = mx((l) => l.e.pInsucesso || 0), mxSem = mx((l) => l.pSem || 0);
     const pior = (f, menor) => { const c = comEnt.filter((l) => f(l) != null && l.datas >= 3); if (c.length < 2) return null; return c.reduce((a, b) => (menor ? f(b) < f(a) : f(b) > f(a)) ? b : a).d; };
     const piorProd = pior((l) => l.r.media, true), melhorProd = pior((l) => l.r.media, false);
-    const cIns = linhas.filter((l) => l.e.app_entregas + l.e.insucesso >= 20 && l.e.insucesso), piorIns = cIns.length ? cIns.reduce((a, b) => b.e.pInsucesso > a.e.pInsucesso ? b : a).d : null;
-    const cSem = linhas.filter((l) => l.r.saidas >= 20 && l.r.abertas), piorSem = cSem.length ? cSem.reduce((a, b) => b.pSem > a.pSem ? b : a).d : null;
-    const barra = (v, max, cls) => `<span class="sbar"><i class="${cls}" style="width:${max ? Math.max(2, Math.round(v / max * 100)) : 0}%"></i></span>`;
+    const cIns = linhas.filter((l) => l.datas >= 3 && l.e.app_entregas + l.e.insucesso >= 20 && l.e.insucesso), piorIns = cIns.length ? cIns.reduce((a, b) => b.e.pInsucesso > a.e.pInsucesso ? b : a).d : null;
+    const cSem = linhas.filter((l) => l.datas >= 3 && l.r.saidas >= 20 && l.r.abertas), piorSem = cSem.length ? cSem.reduce((a, b) => b.pSem > a.pSem ? b : a).d : null;
+    const barra = (v, max, cls) => `<span class="sbar"><i class="${cls}" style="width:${max ? Math.min(100, Math.max(2, Math.round(v / max * 100))) : 0}%"></i></span>`;
     const resumo = [melhorProd != null && melhorProd !== piorProd ? `<b>${DIAS_L[melhorProd]}</b> é o dia mais produtivo e <b class="tx-bad">${DIAS_L[piorProd]}</b> o menos (entregas por motorista)` : "",
       piorIns != null ? `<b class="tx-bad">${DIAS_L[piorIns]}</b> tem a maior taxa de adiamento e devolução` : "", piorSem != null ? `<b class="tx-bad">${DIAS_L[piorSem]}</b> é o dia em que mais entregas saem e ficam sem baixa` : ""].filter(Boolean).join(" · ");
     return `<div class="ap-h">Por dia da semana <span class="muted">toque no dia para filtrar a tela</span></div>
