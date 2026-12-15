@@ -1020,7 +1020,7 @@
   // Lê o resumo por motorista e por dia calculado no banco (função entregas_monitor). Só para administrador
   // ou para quem tem a rotina "monitor_entregas" marcada em Administração > Usuários.
   const MON_PER = [["hoje", "Hoje"], ["7d", "7 dias"], ["mes", "Este mês"], ["mant", "Mês passado"], ["60d", "60 dias"]];
-  const MON_ORD = [["entregas", "Mais entregas"], ["media", "Média por dia"], ["ritmo", "Ritmo"], ["prazo", "No dia da saída"], ["sembaixa", "Sem baixa"]];
+  const MON_ORD = [["entregas", "Mais entregas"], ["media", "Média por dia"], ["ritmo", "Ritmo"], ["prazo", "No dia da saída"], ["sembaixa", "Sem baixa"], ["valor", "Valor entregue"], ["atend", "Tempo no cliente"], ["insucesso", "Adiadas/devolvidas"]];
   const MESES_C = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
   const DIAS_C = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
   const tmin = (s) => s ? (+String(s).slice(0, 2)) * 60 + (+String(s).slice(3, 5)) : null;
@@ -1047,10 +1047,10 @@
     const mesmoDia = pIni.slice(0, 8) + fim.slice(8);
     return [pIni, mesmoDia > ultimo ? ultimo : mesmoDia];
   }
-  async function monBuscar(ini, fim) {
+  async function monBuscar(ini, fim, fn = "entregas_monitor") {
     const out = [];
     for (let de = 0; de < 20000; de += 1000) {
-      const { data, error } = await sb.rpc("entregas_monitor", { p_ini: ini, p_fim: fim }).range(de, de + 999);
+      const { data, error } = await sb.rpc(fn, { p_ini: ini, p_fim: fim }).range(de, de + 999);
       if (error) throw error;
       out.push(...(data || [])); if (!data || data.length < 1000) break;
     }
@@ -1059,7 +1059,7 @@
   async function monCarregar() {
     const m = S.mon, [ini, fim] = monFaixa(m.periodo), [pIni, pFim] = monAnterior(m.periodo, ini, fim), chave = ini + "|" + fim;
     if (m.chave === chave && (m.dados || m.carregando || m.erro)) return;
-    m.chave = chave; m.carregando = true; m.erro = null; m.dados = null; m.ant = null;
+    m.chave = chave; m.carregando = true; m.erro = null; m.dados = null; m.ant = null; m.ev = null; m.evAnt = null; m.prob = false; m.probRows = null;
     let dados, erro;
     try { dados = await monBuscar(ini, fim); } catch (e) { erro = e; }
     if (S.mon !== m || m.chave !== chave) return;
@@ -1068,6 +1068,69 @@
     if (S.rota === "motoristas") render();
     if (erro) return;
     try { const ant = await monBuscar(pIni, pFim); if (S.mon === m && m.chave === chave) { m.ant = ant; if (S.rota === "motoristas") render(); } } catch (_) { /* sem comparação */ }
+    // eventos do aplicativo do motorista (parte 2). Se o banco ainda não tem as funções, a tela segue sem esse bloco.
+    try { const ev = await monBuscar(ini, fim, "entregas_monitor_eventos"); if (S.mon === m && m.chave === chave) { m.ev = ev; if (S.rota === "motoristas") render(); } } catch (_) { m.ev = null; }
+    try { const evAnt = await monBuscar(pIni, pFim, "entregas_monitor_eventos"); if (S.mon === m && m.chave === chave) { m.evAnt = evAnt; if (S.rota === "motoristas") render(); } } catch (_) { m.evAnt = null; }
+  }
+  // Soma as linhas de eventos (motorista x dia)
+  function monResumoEv(rows) {
+    const k = ["app_entregas", "app_clientes", "atend_seg", "atend_n", "desloc_seg", "desloc_n", "valor", "peso", "adiadas", "devolvidas", "parciais", "gps_n", "fora_n", "ordem_n", "ordem_ok", "romaneios", "km", "km_plano", "jornada_seg", "jornada_n", "peso_carga", "capacidade"];
+    const r = {}; k.forEach((c) => r[c] = 0); let somaSaida = 0, nSaida = 0;
+    (rows || []).forEach((x) => { k.forEach((c) => r[c] += +x[c] || 0); const s = tmin(x.saida_min); if (s != null) { somaSaida += s; nSaida++; } });
+    r.atend = r.atend_n ? r.atend_seg / r.atend_n / 60 : null;           // minutos no cliente
+    r.desloc = r.desloc_n ? r.desloc_seg / r.desloc_n / 60 : null;       // minutos entre clientes
+    r.insucesso = r.adiadas + r.devolvidas;
+    r.pInsucesso = r.app_entregas + r.insucesso ? r.insucesso / (r.app_entregas + r.insucesso) : null;
+    r.pLocal = r.gps_n ? 1 - r.fora_n / r.gps_n : null;
+    r.pOrdem = r.ordem_n >= 5 ? r.ordem_ok / r.ordem_n : null;
+    r.kmEnt = r.km && r.app_entregas ? r.km / r.app_entregas : null;
+    r.pKm = r.km && r.km_plano ? r.km / r.km_plano : null;
+    r.ocup = r.capacidade ? r.peso_carga / r.capacidade : null;
+    r.jornada = r.jornada_n ? r.jornada_seg / r.jornada_n / 3600 : null;
+    r.saida = nSaida ? somaSaida / nSaida : null;
+    r.tem = !!(r.app_entregas || r.insucesso || r.romaneios);
+    return r;
+  }
+  const minTxt = (v) => v == null ? "—" : v >= 90 ? `${dec1(v / 60)} h` : `${Math.round(v)} min`;
+  const kgTxt = (v) => !v ? "—" : v >= 1000 ? `${dec1(v / 1000)} t` : `${fmtInt.format(Math.round(v))} kg`;
+  // Bloco "Aplicativo do motorista": indicadores que vêm dos eventos do Fusion
+  function monBlocoEv(E, A, r, escopo) {
+    if (!E || !E.tem) return "";
+    A = A && A.tem ? A : {};
+    const uso = r.saidas ? r.saidasEnt / r.saidas : null;
+    return `<div class="ap-h">Aplicativo do motorista <span class="muted">eventos do Fusion: chegada, entrega, adiamento, devolução, hodômetro</span></div>
+      <div class="tiles">
+        <div class="tile"><div class="l">📱 Uso do aplicativo</div><div class="v"><span class="${monCor(uso, 0.9, 0.7)}">${uso == null ? "—" : pct(uso)}</span></div><div class="s">${fmtInt.format(r.saidasEnt)} de ${fmtInt.format(r.saidas)} entregas que saíram tiveram baixa</div></div>
+        <div class="tile"><div class="l">⏳ Tempo no cliente</div><div class="v">${minTxt(E.atend)}${monDelta(E.atend, A.atend, "inv")}</div><div class="s">da chegada até a entrega realizada · ${fmtInt.format(E.atend_n)} clientes medidos</div></div>
+        <div class="tile"><div class="l">🚗 Entre um cliente e outro</div><div class="v">${minTxt(E.desloc)}${monDelta(E.desloc, A.desloc, "inv")}</div><div class="s">da entrega realizada até a chegada no próximo</div></div>
+        <div class="tile"><div class="l">💰 Valor entregue</div><div class="v">${brl(E.valor)}${monDelta(E.valor, A.valor)}</div><div class="s">${kgTxt(E.peso)}${E.app_entregas ? ` · ${brl(E.valor / E.app_entregas)} por entrega` : ""}</div></div>
+        <div class="tile" data-prob="1"><div class="l">↩ Adiadas e devolvidas</div><div class="v"><span class="${E.insucesso ? "tx-bad" : "tx-ok"}">${E.insucesso}</span><small>${E.pInsucesso == null ? "" : " · " + dec1(E.pInsucesso * 100) + "%"}</small>${monDelta(E.insucesso, A.insucesso, "inv")}</div><div class="s">${E.adiadas} adiada(s) · ${E.devolvidas} devolvida(s)${E.parciais ? ` (${E.parciais} parcial)` : ""} · toque para ver</div></div>
+        <div class="tile"><div class="l">📍 Baixa no local do cliente</div><div class="v"><span class="${monCor(E.pLocal, 0.9, 0.75)}">${E.pLocal == null ? "—" : pct(E.pLocal)}</span>${monDelta(E.pLocal, A.pLocal, "pp")}</div><div class="s">${E.fora_n} de ${E.gps_n} baixas a mais de 300 m do endereço</div></div>
+        <div class="tile"><div class="l">🛣 Km rodado</div><div class="v">${E.km ? fmtInt.format(Math.round(E.km)) : "—"}<small>${E.km ? " km" : ""}</small>${monDelta(E.km, A.km, "inv")}</div><div class="s">${E.km ? `${E.kmEnt ? dec1(E.kmEnt) + " km por entrega · " : ""}${E.pKm ? `planejado ${fmtInt.format(Math.round(E.km_plano))} km (${pct(E.pKm)})` : ""}` : "hodômetro não informado no início e no fim do romaneio"}</div></div>
+        <div class="tile"><div class="l">🕐 Jornada na rua</div><div class="v">${E.jornada == null ? "—" : dec1(E.jornada)}<small>${E.jornada == null ? "" : " h"}</small>${monDelta(E.jornada, A.jornada, "inv")}</div><div class="s">${E.saida == null ? "" : `saída média às ${mh(E.saida)} · `}${E.romaneios} romaneio(s)${E.ocup ? ` · veículo com ${pct(E.ocup)} da capacidade` : ""}${E.pOrdem == null ? "" : ` · ${pct(E.pOrdem)} na ordem do roteiro`}</div></div>
+      </div>
+      ${escopo.prob ? monProbHtml(escopo) : ""}`;
+  }
+  async function monAbrirProb(mot) {
+    const m = S.mon; m.prob = !m.prob; m.probRows = null; m.probErro = null; render();
+    if (!m.prob) return;
+    const [ini, fim] = monFaixa(m.periodo), chave = m.chave; let data, error;
+    try { ({ data, error } = await sb.rpc("entregas_monitor_eventos_dia", { p_motorista: mot || null, p_ini: ini, p_fim: fim, p_so_problema: true })); } catch (e) { error = e; }
+    if (S.mon !== m || m.chave !== chave || !m.prob) return;
+    if (error) m.probErro = monErro(String(error.message || error)); else m.probRows = data || [];
+    if (S.rota === "motoristas") render();
+  }
+  function monProbHtml(m) {
+    if (m.probErro) return `<div class="msg err">${esc(m.probErro)}</div>`;
+    if (!m.probRows) return `<div class="vazio">Buscando adiamentos e devoluções…</div>`;
+    const passa = monPassa(m, !!m.mot), rows = m.probRows.filter((e) => passa({ motorista: e.motorista, dia: e.dia, veiculos: e.placa }));
+    const porMotivo = new Map(); rows.forEach((e) => { const k = (e.devolvida_em ? "Devolução" : "Adiamento") + (e.motivo_id ? " · motivo " + e.motivo_id : ""); porMotivo.set(k, (porMotivo.get(k) || 0) + 1); });
+    return `<div class="ap-h">Adiadas e devolvidas <span class="muted">${rows.length} no período</span></div>
+      <div class="chips wrap" style="margin-bottom:6px">${[...porMotivo.entries()].sort((a, b) => b[1] - a[1]).map(([k, n]) => `<span class="chip">${esc(k)} · ${n}</span>`).join("")}</div>
+      <div class="lst">${rows.slice(0, 150).map((e) => `<div class="it"><div class="st ${e.devolvida_em ? "bad" : "warn"}">${e.devolvida_em ? "↩" : "⏸"}</div><div class="bd"${e.codcli ? ` data-cli="${e.codcli}"` : ""}>
+        <div class="t">${esc(e.cliente || (e.codcli ? "Cliente " + e.codcli : "Pedido " + e.numped))}</div>
+        <div class="d">${[dm(e.dia) + " " + hm(e.devolvida_em || e.adiada_em), e.devolvida_em ? (e.devol_parcial ? "devolução parcial" : "cliente devolveu") : "entrega adiada", e.motivo_id ? "motivo " + e.motivo_id : "", e.valor ? brl(e.valor) : "", "pedido " + esc(e.numped), m.mot ? "" : esc(e.motorista || "")].filter(Boolean).join(" · ")}</div>
+        ${e.obs ? `<div class="d">“${esc(e.obs)}”</div>` : ""}${e.realizada_em ? `<div class="d" style="color:var(--ok)">entregue depois, em ${dm(e.dia)} às ${hm(e.realizada_em)}</div>` : ""}</div></div>`).join("") || `<div class="vazio">Nenhum adiamento ou devolução no período.</div>`}</div>`;
   }
   // variação contra o período anterior. modo: "" = % (maior é melhor), "inv" = % (menor é melhor), "pp" = pontos percentuais
   const monDelta = (a, b, modo) => {
@@ -1082,11 +1145,11 @@
   // Soma as linhas (motorista x dia) de um grupo
   function monResumo(rows) {
     const h3 = C.addDias(hoje(), -3);
-    const r = { entregas: 0, paradas: 0, dias: 0, canhotos: 0, mesmo: 0, diasSoma: 0, lote: 0, saidas: 0, abertas: 0, semBaixa: 0, problema: 0, horas: 0, paradasH: 0, somaIni: 0, somaFim: 0, veic: new Set() };
+    const r = { entregas: 0, paradas: 0, dias: 0, canhotos: 0, mesmo: 0, diasSoma: 0, lote: 0, saidas: 0, saidasEnt: 0, abertas: 0, semBaixa: 0, problema: 0, horas: 0, paradasH: 0, somaIni: 0, somaFim: 0, veic: new Set() };
     const diasCom = new Set();
     rows.forEach((x) => {
       r.entregas += x.entregas; r.paradas += x.paradas; r.canhotos += x.canhotos; r.mesmo += x.mesmo_dia; r.diasSoma += x.dias_soma; r.lote += x.lote;
-      r.saidas += x.saidas; r.abertas += x.saidas_abertas; r.problema += x.saidas_problema; if (x.dia <= h3) r.semBaixa += x.saidas_abertas;
+      r.saidas += x.saidas; r.saidasEnt += x.saidas_entregues; r.abertas += x.saidas_abertas; r.problema += x.saidas_problema; if (x.dia <= h3) r.semBaixa += x.saidas_abertas;
       String(x.veiculos || "").split(",").map((v) => v.trim()).filter(Boolean).forEach((v) => r.veic.add(v));
       if (x.entregas > 0) {
         r.dias++; diasCom.add(x.dia);
@@ -1116,10 +1179,10 @@
     return `<div class="ap-h">Entregas por dia <span class="muted">pela data da baixa</span></div>
       <div class="card monbar">${dias.map((d) => { const v = porDia.get(d) || 0; return `<div class="b" title="${dm(d)} (${diaSem(d)}): ${v} entregas"><i style="height:${Math.round(v / max * 100)}%"></i>${dias.length <= 31 ? `<u>${d.slice(8)}</u>` : ""}</div>`; }).join("")}</div>`;
   }
-  function monCsv(linhas, ini, fim) {
-    const cab = ["Motorista", "Entregas", "Clientes atendidos", "Dias com entrega", "Entregas por dia", "Clientes por dia", "Clientes por hora", "Primeira entrega (média)", "Última entrega (média)", "% no dia da saída", "Dias até a entrega (média)", "% com canhoto", "Saíram no período", "Sem baixa há 3+ dias", "Ocorrência/devolução", "% baixas em sequência"];
+  function monCsv(linhas, ini, fim, evDe) {
+    const cab = ["Motorista", "Entregas", "Clientes atendidos", "Dias com entrega", "Entregas por dia", "Clientes por dia", "Clientes por hora", "Primeira entrega (média)", "Última entrega (média)", "% no dia da saída", "Dias até a entrega (média)", "% com canhoto", "Saíram no período", "Sem baixa há 3+ dias", "Ocorrência/devolução", "% baixas em sequência", "Min. no cliente", "Min. entre clientes", "Valor entregue (R$)", "Peso entregue (kg)", "Adiadas", "Devolvidas", "% baixa no local", "Km rodado", "Km planejado", "Jornada média (h)"];
     const n = (v, c = 1) => v == null ? "" : String(Math.round(v * 10 ** c) / 10 ** c).replace(".", ",");
-    const corpo = linhas.map(({ nome, r }) => [nome, r.entregas, r.paradas, r.dias, n(r.media), n(r.mediaParadas), n(r.ritmo), mh(r.ini), mh(r.fim), r.pMesmo == null ? "" : n(r.pMesmo * 100, 0), n(r.prazo), r.pCanhoto == null ? "" : n(r.pCanhoto * 100, 0), r.saidas, r.semBaixa, r.problema, r.pLote == null ? "" : n(r.pLote * 100, 0)]);
+    const corpo = linhas.map(({ nome, r }) => [nome, r.entregas, r.paradas, r.dias, n(r.media), n(r.mediaParadas), n(r.ritmo), mh(r.ini), mh(r.fim), r.pMesmo == null ? "" : n(r.pMesmo * 100, 0), n(r.prazo), r.pCanhoto == null ? "" : n(r.pCanhoto * 100, 0), r.saidas, r.semBaixa, r.problema, r.pLote == null ? "" : n(r.pLote * 100, 0), ...(() => { const e = evDe ? evDe(nome) : null; return e && e.tem ? [n(e.atend), n(e.desloc), n(e.valor, 2), n(e.peso), e.adiadas, e.devolvidas, e.pLocal == null ? "" : n(e.pLocal * 100, 0), n(e.km, 0), n(e.km_plano, 0), n(e.jornada)] : ["", "", "", "", "", "", "", "", "", ""]; })()]);
     const csv = "﻿" + [cab, ...corpo].map((l) => l.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(";")).join("\r\n");
     const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
     a.download = `Entregas por motorista ${dm(ini).replace("/", "-")} a ${dm(fim).replace("/", "-")}.csv`; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
@@ -1131,7 +1194,20 @@
     try { ({ data, error } = await sb.rpc("entregas_monitor_dia", { p_motorista: mot, p_dia: dia })); } catch (e) { error = e; }
     if (S.mon !== m || m.dia !== dia || m.mot !== mot) return;
     if (error) m.diaErro = monErro(String(error.message || error)); else m.diaRows = data || [];
+    m.diaEv = new Map();
     if (S.rota === "motoristas") render();
+    try {
+      const r = await sb.rpc("entregas_monitor_eventos_dia", { p_motorista: mot, p_ini: dia, p_fim: dia, p_so_problema: false });
+      if (S.mon === m && m.dia === dia && m.mot === mot && r.data) { r.data.forEach((e) => m.diaEv.set(String(e.numped), e)); if (S.rota === "motoristas") render(); }
+    } catch (_) { /* sem eventos */ }
+  }
+  function monEvLinha(v) {
+    if (!v) return "";
+    const at = v.chegada_em && v.realizada_em ? Math.round((new Date(v.realizada_em) - new Date(v.chegada_em)) / 60000) : null;
+    const p = [v.chegada_em ? "chegou " + hm(v.chegada_em) : "", at != null && at >= 0 && at <= 240 ? `${at} min no cliente` : "", v.valor ? brl(v.valor) : "", v.peso ? kgTxt(+v.peso) : "",
+      v.dist_m != null ? (v.dist_m > 300 ? `<span class="tx-bad">baixa a ${v.dist_m >= 1000 ? dec1(v.dist_m / 1000) + " km" : v.dist_m + " m"} do endereço</span>` : "baixa no local") : "",
+      v.adiada_em ? `<span class="tx-warn">adiada ${hm(v.adiada_em)}${v.motivo_id ? " · motivo " + v.motivo_id : ""}</span>` : "", v.devolvida_em ? `<span class="tx-bad">${v.devol_parcial ? "devolução parcial" : "cliente devolveu"} ${hm(v.devolvida_em)}${v.motivo_id ? " · motivo " + v.motivo_id : ""}</span>` : ""].filter(Boolean);
+    return (p.length ? `<div class="d">📱 ${p.join(" · ")}</div>` : "") + (v.obs ? `<div class="d">“${esc(v.obs)}”</div>` : "");
   }
   function monDiaHtml(m) {
     if (m.diaErro) return `<div class="msg err">${esc(m.diaErro)}</div>`;
@@ -1144,6 +1220,7 @@
       return `<div class="it sub"><div class="st ${ok ? "ok" : e.status === "em_rota" || e.status === "pendente" ? "warn" : "bad"}">${ok ? "✔" : e.status === "em_rota" || e.status === "pendente" ? "…" : "!"}</div><div class="bd">
         <div class="t">${e.hora ? hm(e.hora) + " · " : ""}${esc(e.cliente || (e.codcli ? "Cliente " + e.codcli : "Pedido " + (e.numped || "")))}</div>
         <div class="d">${[e.numped ? "pedido " + e.numped : "", e.carga ? "carga " + esc(e.carga) : "", e.saiu_em ? "saiu " + dm(e.saiu_em) : "", ok ? (gap == null ? "" : gap < 2 ? "junto com a anterior" : `${gap} min depois da anterior`) : (e.ocorrencia ? esc(e.ocorrencia) : "sem baixa")].filter(Boolean).join(" · ")}</div>
+        ${monEvLinha(m.diaEv && m.diaEv.get(String(e.numped)))}
         ${e.comprovante ? `<div class="acts"><a class="chip" href="${esc(e.comprovante)}" target="_blank" rel="noopener">📄 Ver canhoto</a></div>` : ""}</div></div>`;
     }).join("");
   }
@@ -1168,6 +1245,8 @@
       const alt = (lista, v) => { const i = lista.indexOf(v); if (i < 0) lista.push(v); else lista.splice(i, 1); };
       t.querySelectorAll("[data-fm]").forEach((x) => x.onclick = () => { alt(m.fMot, x.dataset.fm); render(); });
       t.querySelectorAll("[data-fd]").forEach((x) => x.onclick = () => { alt(m.fDow, +x.dataset.fd); m.dia = null; render(); });
+      t.querySelectorAll("[data-prob]").forEach((x) => x.onclick = () => monAbrirProb(m.mot));
+      t.querySelectorAll(".bd[data-cli]").forEach((x) => x.onclick = () => abrirLoja(+x.dataset.cli));
       const fb = el("monFbt"); if (fb) fb.onclick = () => { m.filtros = !m.filtros; render(); };
       const fl = el("monLimpa"); if (fl) fl.onclick = () => { m.fMot = []; m.fVeic = ""; m.fDow = []; m.dia = null; render(); };
       const fv = el("monVeic"); if (fv) fv.onchange = () => { m.fVeic = fv.value; m.dia = null; render(); };
@@ -1189,6 +1268,9 @@
     const base = m.dados.filter(monPassa(m, !!m.mot)), baseAnt = m.ant ? m.ant.filter(monPassa(m, !!m.mot)) : null;
     const porMot = new Map(); base.forEach((x) => { if (!porMot.has(x.motorista)) porMot.set(x.motorista, []); porMot.get(x.motorista).push(x); });
     const antDe = (nome) => baseAnt ? monResumo(baseAnt.filter((x) => x.motorista === nome)) : null;
+    const passaEv = (x) => (m.mot ? x.motorista === m.mot : !m.fMot.length || m.fMot.includes(x.motorista)) && (!m.fDow.length || m.fDow.includes(monDow(x.dia)));
+    const evBase = m.ev && !m.fVeic ? m.ev.filter(passaEv) : null, evAntBase = m.evAnt && !m.fVeic ? m.evAnt.filter(passaEv) : null;
+    const evPorMot = new Map(); (evBase || []).forEach((x) => { if (!evPorMot.has(x.motorista)) evPorMot.set(x.motorista, []); evPorMot.get(x.motorista).push(x); });
     const compTxt = (A) => A && (A.entregas || A.saidas) ? `<p class="muted" style="font-size:12px;margin:8px 2px 0">▲▼ comparado com ${pIni === pFim ? dm(pIni) : `${dm(pIni)} a ${dm(pFim)}`}</p>` : "";
 
     // ---------------- um motorista
@@ -1208,6 +1290,7 @@
           <div class="tile"><div class="l">📄 Com canhoto</div><div class="v"><span class="${monCor(r.pCanhoto, 0.95, 0.85)}">${r.pCanhoto == null ? "—" : pct(r.pCanhoto)}</span>${monDelta(r.pCanhoto, A.pCanhoto, "pp")}</div><div class="s">${r.canhotos} de ${r.entregas}</div></div>
           <div class="tile"><div class="l">⚠️ Sem baixa</div><div class="v"><span class="${r.semBaixa ? "tx-bad" : "tx-ok"}">${r.semBaixa}</span></div><div class="s">saíram há 3 dias ou mais${r.problema ? ` · ${r.problema} com ocorrência/devolução` : ""}</div></div>
         </div>${compTxt(A0)}
+        ${monBlocoEv(evBase && monResumoEv(evBase), evAntBase && monResumoEv(evAntBase), r, m)}
         ${meses.size > 1 ? `<div class="ap-h">Por mês</div><div class="lst">${[...meses.entries()].map(([k, l]) => { const x = monResumo(l); return `<div class="it"><div class="st info">${MESES_C[+k.slice(5) - 1]}</div><div class="bd"><div class="t">${fmtInt.format(x.entregas)} entregas · ${fmtInt.format(x.paradas)} clientes</div><div class="d">${x.dias} dia(s) · ${dec1(x.media)} entregas/dia · ${monRitmoTxt(x)} · ${x.pMesmo == null ? "—" : pct(x.pMesmo)} no dia da saída · ${x.pCanhoto == null ? "—" : pct(x.pCanhoto)} com canhoto</div></div></div>`; }).join("")}</div>` : ""}
         ${monBarras(rows, ini, fim)}
         <div class="ap-h">Dia a dia <span class="muted">toque para ver as entregas</span></div>
@@ -1219,7 +1302,9 @@
 
     // ---------------- todos os motoristas
     const linhas = [...porMot.entries()].map(([nome, rows]) => ({ nome, r: monResumo(rows) })).filter((l) => l.r.entregas || l.r.saidas);
-    const ord = { entregas: (l) => l.r.entregas, media: (l) => l.r.media, ritmo: (l) => l.r.ritmo || 0, prazo: (l) => l.r.pMesmo == null ? -1 : l.r.pMesmo, sembaixa: (l) => l.r.semBaixa }[m.ordem];
+    const evCache = new Map(), evDe = (nome) => { if (!evCache.has(nome)) evCache.set(nome, monResumoEv(evPorMot.get(nome) || [])); return evCache.get(nome); };
+    const ord = { entregas: (l) => l.r.entregas, media: (l) => l.r.media, ritmo: (l) => l.r.ritmo || 0, prazo: (l) => l.r.pMesmo == null ? -1 : l.r.pMesmo, sembaixa: (l) => l.r.semBaixa,
+      valor: (l) => evDe(l.nome).valor || 0, atend: (l) => evDe(l.nome).atend || 0, insucesso: (l) => evDe(l.nome).insucesso || 0 }[m.ordem];
     linhas.sort((a, b) => ord(b) - ord(a) || b.r.entregas - a.r.entregas);
     const T = monResumo(base), ativos = linhas.filter((l) => l.r.entregas).length, TA0 = baseAnt ? monResumo(baseAnt) : null, TA = TA0 && TA0.entregas ? TA0 : {};
     const semApp = linhas.filter((l) => !l.r.entregas && l.r.saidas >= 10);
@@ -1232,6 +1317,7 @@
         <div class="tile"><div class="l">📄 Com canhoto</div><div class="v"><span class="${monCor(T.pCanhoto, 0.95, 0.85)}">${T.pCanhoto == null ? "—" : pct(T.pCanhoto)}</span>${monDelta(T.pCanhoto, TA.pCanhoto, "pp")}</div><div class="s">${fmtInt.format(T.canhotos)} de ${fmtInt.format(T.entregas)} entregas</div></div>
         <div class="tile" data-mo="sembaixa"><div class="l">⚠️ Sem baixa</div><div class="v"><span class="${T.semBaixa ? "tx-bad" : "tx-ok"}">${fmtInt.format(T.semBaixa)}</span></div><div class="s">saíram há 3 dias ou mais e não têm registro de entrega</div></div>
       </div>${compTxt(TA0)}
+      ${monBlocoEv(evBase && monResumoEv(evBase), evAntBase && monResumoEv(evAntBase), T, m)}${m.fVeic && m.ev ? `<p class="muted" style="font-size:12px;margin:8px 2px 0">Os indicadores do aplicativo não são filtrados por veículo; limpe o filtro de veículo para vê-los.</p>` : ""}
       ${semApp.length ? `<div class="msg info" style="margin-top:10px">⚠ Sem nenhuma baixa no aplicativo no período: ${semApp.map((l) => `${esc(l.nome)} (${l.r.saidas} entregas)`).join(", ")}.</div>` : ""}
       ${monAvisoLote(T) ? `<div class="msg info" style="margin-top:10px">⚠ ${pct(T.pLote)} dos clientes foram baixados menos de 2 minutos depois do anterior (várias baixas de uma vez). Onde isso acontece, horário e ritmo ficam pouco confiáveis — veja por motorista.</div>` : ""}
       ${monBarras(base, ini, fim)}
@@ -1241,11 +1327,12 @@
           <div class="t">${esc(nome)}</div>
           <div class="d"><b>${fmtInt.format(r.entregas)}</b> entregas em ${r.dias} dia(s) · <b class="${r.entregas && T.media ? monCor(r.media / T.media, 1, 0.7) : ""}">${dec1(r.media)}</b> por dia${(() => { const a = antDe(nome); return a && a.entregas ? monDelta(r.media, a.media) : ""; })()} · ${dec1(r.mediaParadas)} clientes por dia</div>
           <div class="d">${r.entregas ? `${monRitmoTxt(r)} · das ${mh(r.ini)} às ${mh(r.fim)} · ${pct(r.pMesmo)} no dia da saída · <span class="${monCor(r.pCanhoto, 0.95, 0.85)}">${pct(r.pCanhoto)} com canhoto</span>` : `<span style="color:var(--bad)">nenhuma baixa no aplicativo</span> · ${r.saidas} entregas saíram`}</div>
+          ${(() => { const e = evPorMot.has(nome) ? monResumoEv(evPorMot.get(nome)) : null; return e && e.tem ? `<div class="d">📱 ${[e.atend != null ? minTxt(e.atend) + " no cliente" : "", e.desloc != null ? minTxt(e.desloc) + " entre clientes" : "", e.valor ? brl(e.valor) : "", e.km ? fmtInt.format(Math.round(e.km)) + " km" : "", e.insucesso ? `<span class="tx-bad">${e.insucesso} adiada(s)/devolvida(s)</span>` : "", e.pLocal != null ? `<span class="${monCor(e.pLocal, 0.9, 0.75)}">${pct(e.pLocal)} no local</span>` : ""].filter(Boolean).join(" · ")}</div>` : ""; })()}
           ${r.semBaixa || monAvisoLote(r) ? `<div class="d" style="color:var(--bad)">${[r.semBaixa ? `${r.semBaixa} sem baixa há 3+ dias` : "", monAvisoLote(r) ? `${pct(r.pLote)} das baixas em sequência` : ""].filter(Boolean).join(" · ")}</div>` : ""}
         </div><div class="rt">›</div></div>`).join("") || `<div class="vazio">Nenhuma entrega no período.</div>`}</div>
       <p class="muted" style="font-size:12px;margin:10px 2px">Como ler: <b>entregas</b> conta cada pedido baixado; <b>clientes</b> conta cada parada. O <b>ritmo</b> é quantos clientes por hora entre a primeira e a última baixa do dia (dias com 3 clientes ou mais). <b>No dia da saída</b> compara a data da baixa com a data em que a carga saiu. <b>Sem baixa</b> são entregas que saíram há 3 dias ou mais e continuam sem registro. <b>Cores</b>: canhoto verde a partir de 95% e amarelo a partir de 85%; entregas por dia verde quando igual ou acima da média da equipe e vermelho abaixo de 70% dela.</p>`;
     ligar();
-    const bt = el("monCsv"); if (bt) bt.onclick = (e) => { e.stopPropagation(); monCsv(linhas, ini, fim); };
+    const bt = el("monCsv"); if (bt) bt.onclick = (e) => { e.stopPropagation(); monCsv(linhas, ini, fim, evDe); };
   }
 
   // ------------------------------------------------------------------ CANHOTOS DE ENTREGA (financeiro / cobrança)
