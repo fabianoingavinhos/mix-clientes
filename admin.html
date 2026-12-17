@@ -903,6 +903,7 @@
     { id: "app_geo", rotina: "APP-GEO", nome: "Localização das lojas (Winthor)", destino: "App de campo · presença automática", padrao: { ativo: true, supervisores: [2, 7, 9, 14, 17, 18], intervalo_min: 720 } },
     { id: "app_metas", rotina: "APP-META", nome: "Metas por vendedor (Winthor)", destino: "App de campo · alertas do supervisor", padrao: { ativo: true, supervisores: [2, 7, 9, 14, 17], intervalo_min: 360 } },
     { id: "comparativo_mes", rotina: "COMP", nome: "Comparativo do mês (mês atual x mesmo mês do ano anterior)", destino: "App de campo · Comparativo do mês · a cada 60 min", padrao: { ativo: true, supervisores: [2, 7, 9, 14, 17], intervalo_min: 60 } },
+    { id: "cliente_historico", rotina: "HIST", nome: "Histórico do cliente mês a mês (valor, mix e compras)", destino: "App de campo · Histórico mês a mês · a cada 4 h", padrao: { ativo: true, supervisores: [2, 7, 9, 14, 17], intervalo_min: 240 } },
     { id: "titulos_vencidos", rotina: "TIT", nome: "Títulos vencidos por cliente", destino: "App de campo · ficha do cliente e fila de contato · a cada 2 h", padrao: { ativo: true, supervisores: [2, 7, 9, 14, 17], intervalo_min: 120 } },
   ];
   let integ = { cfg: null, agente: null, logs: [] };

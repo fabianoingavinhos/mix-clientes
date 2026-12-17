@@ -273,7 +273,7 @@
   const nomePagina = (pg) => (PAGINAS.find((x) => x[0] === pg) || (pg.startsWith("admin.html") ? [0, "⚙️", "Administração"] : [0, "📄", pg]))[2];
   const ROTAS_CAMPO = [
     ["inicio", "🏠", "Início"], ["roteiro", "🗺️", "Roteiro do dia"], ["promotor", "📸", "Promotor"], ["entregas", "🚚", "Entregas"],
-    ["desempenho", "📊", "Desempenho"], ["comparativo", "📈", "Comparativo do mês"], ["fila", "📞", "Clientes para contatar"], ["oportunidades", "💡", "Oportunidades"]
+    ["desempenho", "📊", "Desempenho"], ["comparativo", "📈", "Comparativo do mês"], ["historico", "🗓️", "Histórico mês a mês"], ["fila", "📞", "Clientes para contatar"], ["oportunidades", "💡", "Oportunidades"]
   ];
   function lateral() {
     const on = (r) => S.rota === r ? "on" : "";
@@ -372,7 +372,7 @@
     const t = el("tela"); if (!t) return;
     if (S.erroCarga) { t.innerHTML = `<div class="msg err">${esc(S.erroCarga)}</div>`; return; }
     if (S.rota.startsWith("pg/")) return telaPagina(t, S.rota.slice(3));
-    const f = { inicio: telaInicio, roteiro: telaRoteiro, promotor: telaPromotor, entregas: telaEntregas, mais: telaMais, desempenho: telaDesempenho, comparativo: telaComparativo, fila: telaFila, canhotos: telaCanhotos, motoristas: telaMotoristas, oportunidades: telaOportunidades, equipe: telaEquipe, avisos: telaAvisos }[S.rota] || (FIN ? (FIN_INI === "motoristas" ? telaMotoristas : telaCanhotos) : telaInicio);
+    const f = { inicio: telaInicio, roteiro: telaRoteiro, promotor: telaPromotor, entregas: telaEntregas, mais: telaMais, desempenho: telaDesempenho, comparativo: telaComparativo, fila: telaFila, canhotos: telaCanhotos, motoristas: telaMotoristas, historico: telaHistorico, oportunidades: telaOportunidades, equipe: telaEquipe, avisos: telaAvisos }[S.rota] || (FIN ? (FIN_INI === "motoristas" ? telaMotoristas : telaCanhotos) : telaInicio);
     f(t);
   }
 
@@ -554,7 +554,7 @@
       return;
     }
     t.innerHTML = `<div class="lst">
-      ${[["desempenho", "📊", "Desempenho", "Visitas presenciais × não visitadas, positivação"], ["comparativo", "📈", "Comparativo do mês", "Venda do mês x mesmo mês do ano passado, por cliente"], ["fila", "📞", "Clientes para contatar", "Lembretes, clientes em risco e quem ainda não comprou no mês"], ["oportunidades", "💡", "Oportunidades e estoque", "Recompra atrasada e estoque baixo nas lojas"],
+      ${[["desempenho", "📊", "Desempenho", "Visitas presenciais × não visitadas, positivação"], ["historico", "🗓️", "Histórico mês a mês", "Valor, mix e compras de cada cliente, mês a mês, contra o ano anterior"], ["comparativo", "📈", "Comparativo do mês", "Venda do mês x mesmo mês do ano passado, por cliente"], ["fila", "📞", "Clientes para contatar", "Lembretes, clientes em risco e quem ainda não comprou no mês"], ["oportunidades", "💡", "Oportunidades e estoque", "Recompra atrasada e estoque baixo nas lojas"],
          ...(SUP ? [["equipe", "👥", "Equipe", "Ranking de metas, visitas e positivação"]] : []),
          ...(PERM("canhotos") ? [["canhotos", "📄", "Canhotos de entrega", "Foto do canhoto pelo número da nota fiscal"]] : []),
          ...(PERM("monitor_entregas") ? [["motoristas", "🚛", "Monitor de entregas", "Desempenho dos motoristas: entregas por dia e por mês, ritmo e canhotos"]] : []), ["avisos", "🔔", "Avisos", "Resumos e atualizações recebidas"]]
@@ -1014,6 +1014,139 @@
     t.querySelectorAll("[data-ff]").forEach((x) => x.onclick = () => { S.filaFiltro = x.dataset.ff; render(); });
     t.querySelectorAll("[data-cli]").forEach((x) => x.onclick = (e) => { if (e.target.closest(".acts")) return; abrirLoja(+x.dataset.cli); });
     ligarAcompanhamento(t);
+  }
+
+  // ------------------------------------------------------------------ HISTÓRICO DO CLIENTE (mês a mês)
+  // Uma linha por cliente (ou por vendedor, na visão da equipe) e uma coluna por mês. As duas primeiras colunas
+  // comparam o mês de referência com o mesmo mês do ano anterior. Dados: tabela cliente_historico (rotina HIST do agente).
+  const HIST_MET = [["valor", "Valor (R$)"], ["mix", "Mix (produtos)"], ["compras", "Compras (notas)"]];
+  const HIST_FIL = [["todos", "Todos"], ["queda", "Em queda"], ["cresc", "Em crescimento"], ["sem", "Sem compra no mês"], ["novo", "Não compravam há um ano"]];
+  const HIST_ORD = [["nome", "Nome"], ["valor", "Maior no mês"], ["queda", "Maior queda"], ["cresc", "Maior crescimento"], ["total", "Maior em 12 meses"]];
+  const mesRot = (iso) => `${MESES[+iso.slice(5, 7) - 1]}/${iso.slice(2, 4)}`;
+  const mesMenos = (iso, n) => { let y = +iso.slice(0, 4), m = +iso.slice(5, 7) - 1 - n; y += Math.floor(m / 12); m = ((m % 12) + 12) % 12; return `${y}-${String(m + 1).padStart(2, "0")}-01`; };
+  const histEquipe = () => !S.sel && P.role !== "vendedor";
+  async function carregarHistorico() {
+    const chave = histEquipe() ? "equipe" : "v" + (S.sel || P.cod_vendedor || "");
+    const H = S.hist;
+    if (H.chave === chave && (H.linhas || H.carregando || H.erro)) return;
+    H.chave = chave; H.carregando = true; H.erro = null; H.linhas = null;
+    try {
+      const m = await sb.from("cliente_historico_meta").select("*").eq("id", 1).maybeSingle();
+      if (m.error) throw new Error(/does not exist|schema cache|relation/i.test(m.error.message) ? "tabela" : m.error.message);
+      if (!m.data || !m.data.atualizado_em) throw new Error("vazio");
+      let rows;
+      if (chave === "equipe") {
+        rows = await D.comVersao("hist:equipe", m.data.atualizado_em, async () => {
+          const out = [];
+          for (let de = 0; de < 30000; de += 1000) { const { data, error } = await sb.rpc("historico_equipe").range(de, de + 999); if (error) throw error; out.push(...(data || [])); if (!data || data.length < 1000) break; }
+          return out;
+        });
+      } else {
+        const cod = Number(S.sel || P.cod_vendedor);
+        rows = await D.comVersao("hist:" + chave, m.data.atualizado_em, () => tudo("cliente_historico", "codcli,cliente,mes,valor,mix,compras", (q) => cod ? q.eq("cod_vendedor", cod) : q));
+      }
+      if (S.hist !== H || H.chave !== chave) return;
+      // agrupa: uma linha por cliente (ou vendedor), com um mapa mês -> números
+      const mapa = new Map(), equipe = chave === "equipe";
+      rows.forEach((r) => {
+        const id = equipe ? r.cod_vendedor : r.codcli; if (id == null) return;
+        let l = mapa.get(id); if (!l) { l = { id, nome: equipe ? (r.vendedor || "Vendedor " + id) : (r.cliente || "Cliente " + id), sub: equipe ? (r.supervisor || "") : "", m: {} }; mapa.set(id, l); }
+        l.m[String(r.mes).slice(0, 10)] = { valor: +r.valor || 0, mix: equipe ? (+r.mix_soma || 0) : (+r.mix || 0), compras: +r.compras || 0, clientes: equipe ? (+r.clientes || 0) : ((+r.compras || 0) > 0 ? 1 : 0) };
+      });
+      H.linhas = [...mapa.values()]; H.equipe = equipe; H.meta = m.data;
+      H.mesMax = rows.reduce((a, r) => { const x = String(r.mes).slice(0, 10); return x > a ? x : a; }, "0000-00-00");
+    } catch (e) { if (S.hist === H && H.chave === chave) H.erro = String(e.message || e); }
+    if (S.hist !== H || H.chave !== chave) return;
+    H.carregando = false;
+    if (S.rota === "historico") render();
+  }
+  // valor de uma célula na métrica escolhida (na equipe, mix = média de produtos por cliente que comprou)
+  function histVal(c, met, equipe) {
+    if (!c) return 0;
+    if (met === "mix") return equipe ? (c.clientes ? c.mix / c.clientes : 0) : c.mix;
+    return c[met] || 0;
+  }
+  const histFmt = (v, met) => !v ? "" : met === "valor" ? fmtInt.format(Math.round(v)) : met === "mix" ? (Number.isInteger(v) ? String(v) : dec1(v)) : fmtInt.format(v);
+  function histCsv(H, linhas, meses, ref) {
+    const met = H.met, rot = HIST_MET.find((x) => x[0] === met)[1];
+    const n = (v) => !v ? "0" : String(Math.round(v * 100) / 100).replace(".", ",");
+    const cab = [H.equipe ? "Vendedor" : "Cliente", H.equipe ? "Supervisor" : "Código", mesRot(ref), mesRot(mesMenos(ref, 12)), "Variação %", ...meses.slice(1).map(mesRot), "12 meses", "12 meses anteriores"];
+    const corpo = linhas.map((l) => [l.nome, H.equipe ? l.sub : l.id, n(l.a), n(l.b), l.b ? n((l.a / l.b - 1) * 100) : "", ...meses.slice(1).map((mm) => n(histVal(l.m[mm], met, H.equipe))), n(l.t12), n(l.t12ant)]);
+    const csv = "\ufeff" + [[rot], cab, ...corpo].map((l) => l.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(";")).join("\r\n");
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    a.download = `Historico ${H.equipe ? "equipe" : "clientes"} ${rot.split(" ")[0]} ${mesRot(ref).replace("/", "-")}.csv`; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+  }
+  function telaHistorico(t) {
+    const H = S.hist = S.hist || { met: "valor", fil: "todos", ordem: "nome", busca: "", ref: null };
+    carregarHistorico();
+    if (H.erro) {
+      const msg = H.erro === "tabela" ? "O histórico do cliente ainda não foi criado no banco (schema_historico_cliente.sql)."
+        : H.erro === "vazio" ? "O histórico ainda não recebeu dados. Ele é preenchido pelo agente do Winthor (rotina HIST)." : "Não foi possível carregar o histórico: " + H.erro;
+      t.innerHTML = `<div class="vazio">${esc(msg)}<br><button class="btn sm" id="hiDeNovo" style="margin-top:10px">Tentar de novo</button></div>`;
+      el("hiDeNovo").onclick = () => { S.hist = null; render(); }; return;
+    }
+    if (!H.linhas) { t.innerHTML = `<div class="vazio">Carregando o histórico…</div>`; return; }
+    const mesHoje = hoje().slice(0, 8) + "01", topo = H.mesMax > mesHoje ? mesHoje : (H.mesMax < "2000" ? mesHoje : (H.mesMax < mesHoje ? mesHoje : H.mesMax));
+    const refs = [...Array(13)].map((_, i) => mesMenos(topo, i));
+    const ref = refs.includes(H.ref) ? H.ref : topo, refAnt = mesMenos(ref, 12);
+    const meses = [...Array(12)].map((_, i) => mesMenos(ref, i));              // ref, ref-1, ... ref-11
+    const met = H.met, eq = H.equipe, V = (l, mm) => histVal(l.m[mm], met, eq);
+    const emAndamento = ref === mesHoje;
+    // números por linha
+    let linhas = H.linhas.map((l) => {
+      const a = V(l, ref), b = V(l, refAnt);
+      let t12 = 0, t12ant = 0; meses.forEach((mm) => { t12 += (l.m[mm] ? l.m[mm][met === "mix" ? "valor" : met] : 0) || 0; const ma = mesMenos(mm, 12); t12ant += (l.m[ma] ? l.m[ma][met === "mix" ? "valor" : met] : 0) || 0; });
+      if (met === "mix") { const us = meses.map((mm) => V(l, mm)).filter((x) => x > 0), ua = meses.map((mm) => V(l, mesMenos(mm, 12))).filter((x) => x > 0); t12 = us.length ? us.reduce((x, y) => x + y, 0) / us.length : 0; t12ant = ua.length ? ua.reduce((x, y) => x + y, 0) / ua.length : 0; }
+      return Object.assign({}, l, { a, b, dif: a - b, t12, t12ant });
+    }).filter((l) => meses.some((mm) => l.m[mm]) || l.m[refAnt]);
+    const cont = { todos: linhas.length, queda: linhas.filter((l) => l.b > 0 && l.a > 0 && l.a < l.b).length, cresc: linhas.filter((l) => l.b > 0 && l.a > l.b).length, sem: linhas.filter((l) => l.b > 0 && l.a <= 0).length, novo: linhas.filter((l) => l.b <= 0 && l.a > 0).length };
+    const filtro = { todos: () => true, queda: (l) => l.b > 0 && l.a > 0 && l.a < l.b, cresc: (l) => l.b > 0 && l.a > l.b, sem: (l) => l.b > 0 && l.a <= 0, novo: (l) => l.b <= 0 && l.a > 0 }[H.fil] || (() => true);
+    const todasLinhas = linhas;
+    linhas = linhas.filter(filtro);
+    const ord = { nome: (x, y) => String(x.nome).localeCompare(String(y.nome), "pt-BR"), valor: (x, y) => y.a - x.a, queda: (x, y) => x.dif - y.dif, cresc: (x, y) => y.dif - x.dif, total: (x, y) => y.t12 - x.t12 }[H.ordem];
+    linhas.sort((x, y) => ord(x, y) || String(x.nome).localeCompare(String(y.nome), "pt-BR"));
+    // totais (sobre as linhas filtradas)
+    const tot = (mm) => { let v = 0, cli = 0, mix = 0; linhas.forEach((l) => { const c = l.m[mm]; if (!c) return; v += met === "mix" ? 0 : (c[met] || 0); cli += c.clientes || 0; mix += c.mix || 0; }); return { v: met === "mix" ? (cli ? mix / cli : 0) : v, cli }; };
+    const TA = tot(ref), TB = tot(refAnt), varT = TB.v ? TA.v / TB.v - 1 : null;
+    const varCel = (a, b) => !b ? (a > 0 ? `<span class="tx-ok">novo</span>` : "") : `<span class="${a >= b ? "tx-ok" : "tx-bad"}">${a >= b ? "▲" : "▼"} ${Math.abs(Math.round((a / b - 1) * 100))}%</span>`;
+    const cel = (l, mm) => { const v = V(l, mm), ant = V(l, mesMenos(mm, 12)); const cls = v < 0 ? "neg" : !v ? "z" : ant > 0 && v < ant * 0.9 ? "dn" : ant > 0 && v > ant * 1.1 ? "up" : ""; return `<td class="${cls}" title="${mesRot(mm)}: ${histFmt(v, met) || "0"} · ${mesRot(mesMenos(mm, 12))}: ${histFmt(ant, met) || "0"}">${histFmt(v, met) || "·"}</td>`; };
+    const MAX = 400, vis = linhas.slice(0, MAX);
+    const rotMet = HIST_MET.find((x) => x[0] === met)[1];
+    t.innerHTML = `
+      <div class="chips">${HIST_MET.map(([v, l]) => `<span class="chip ${met === v ? "on" : ""}" data-hm="${v}">${l}</span>`).join("")}
+        <select id="hiRef" class="hsel" title="Mês de referência">${refs.map((r) => `<option value="${r}" ${r === ref ? "selected" : ""}>${mesRot(r)}${r === mesHoje ? " (em andamento)" : ""}</option>`).join("")}</select></div>
+      <div class="tiles">
+        <div class="tile"><div class="l">${mesRot(ref)}${emAndamento ? " até agora" : ""}</div><div class="v">${met === "valor" ? brl(TA.v) : histFmt(TA.v, met) || "0"}</div><div class="s">${TA.cli} ${eq ? "cliente(s) compraram" : "cliente(s) compraram"}${met === "mix" ? " · média de produtos por cliente" : ""}</div></div>
+        <div class="tile"><div class="l">${mesRot(refAnt)}${emAndamento ? " (mês fechado)" : ""}</div><div class="v">${met === "valor" ? brl(TB.v) : histFmt(TB.v, met) || "0"}</div><div class="s">${TB.cli} cliente(s) compraram</div></div>
+        <div class="tile"><div class="l">Variação</div><div class="v ${varT == null ? "" : varT >= 0 ? "tx-ok" : "tx-bad"}">${varT == null ? "—" : (varT >= 0 ? "▲ " : "▼ ") + Math.abs(Math.round(varT * 100)) + "%"}</div><div class="s">${emAndamento ? "o mês atual ainda está em andamento" : "mês fechado x mês fechado"}</div></div>
+        <div class="tile"><div class="l">${eq ? "Vendedores" : "Clientes"}</div><div class="v">${linhas.length}</div><div class="s">${cont.queda} em queda · ${cont.cresc} em crescimento · ${cont.sem} sem compra no mês</div></div>
+      </div>
+      <div class="monf" style="margin-top:12px"><input type="search" id="hiBusca" placeholder="Buscar ${eq ? "vendedor" : "cliente"}…" value="${esc(H.busca || "")}">
+        <button class="chip" id="hiCsv">⬇ Baixar planilha</button></div>
+      <div class="chips">${HIST_FIL.map(([v, l]) => `<span class="chip ${H.fil === v ? "on" : ""}" data-hf="${v}">${l} · ${cont[v]}</span>`).join("")}</div>
+      <div class="chips"><span class="muted" style="font-size:12.5px;align-self:center">Ordenar:</span>${HIST_ORD.map(([v, l]) => `<span class="chip ${H.ordem === v ? "on" : ""}" data-ho="${v}">${l}</span>`).join("")}</div>
+      <div class="card histtab"><table>
+        <thead><tr><th class="fx">${eq ? "Vendedor" : "Cliente"}</th><th class="dq">${mesRot(ref)}</th><th class="dq">${mesRot(refAnt)}</th><th>Var.</th>${meses.slice(1).map((mm) => `<th>${mesRot(mm)}</th>`).join("")}<th class="dq">${met === "mix" ? "Média 12m" : "12 meses"}</th><th class="dq">${met === "mix" ? "Média ano ant." : "12m anteriores"}</th></tr>
+        <tr class="tot"><td class="fx">Total${H.fil !== "todos" ? " (filtro)" : ""}</td><td class="dq">${histFmt(TA.v, met) || "·"}</td><td class="dq">${histFmt(TB.v, met) || "·"}</td><td>${varCel(TA.v, TB.v)}</td>${meses.slice(1).map((mm) => `<td>${histFmt(tot(mm).v, met) || "·"}</td>`).join("")}<td class="dq"></td><td class="dq"></td></tr>
+        <tr class="tot2"><td class="fx">Clientes que compraram</td><td class="dq">${TA.cli || "·"}</td><td class="dq">${TB.cli || "·"}</td><td>${varCel(TA.cli, TB.cli)}</td>${meses.slice(1).map((mm) => `<td>${tot(mm).cli || "·"}</td>`).join("")}<td class="dq"></td><td class="dq"></td></tr></thead>
+        <tbody>${vis.map((l) => `<tr data-hl="${l.id}" data-n="${esc(l.nome)}"><td class="fx"><b>${esc(l.nome)}</b>${eq && l.sub ? `<small>${esc(l.sub)}</small>` : !eq ? `<small>cód. ${l.id}</small>` : ""}</td>
+          <td class="dq ${l.a < 0 ? "neg" : !l.a ? "z" : ""}">${histFmt(l.a, met) || "·"}</td><td class="dq ${!l.b ? "z" : ""}">${histFmt(l.b, met) || "·"}</td><td>${varCel(l.a, l.b)}</td>
+          ${meses.slice(1).map((mm) => cel(l, mm)).join("")}<td class="dq">${histFmt(l.t12, met) || "·"}</td><td class="dq">${histFmt(l.t12ant, met) || "·"}</td></tr>`).join("")}</tbody>
+      </table></div>
+      ${linhas.length > MAX ? `<p class="muted" style="font-size:12.5px;margin:8px 2px">Mostrando ${MAX} de ${linhas.length}. Use a busca, os filtros ou baixe a planilha para ver todos.</p>` : ""}
+      ${!linhas.length ? `<div class="vazio">Nenhum ${eq ? "vendedor" : "cliente"} neste filtro.</div>` : ""}
+      <p class="muted" style="font-size:12px;margin:10px 2px">${rotMet}. As duas primeiras colunas comparam ${mesRot(ref)} com ${mesRot(refAnt)}; as seguintes voltam mês a mês. Valor = venda líquida (faturado menos devoluções), a mesma regra do Comparativo do mês. Mix = produtos diferentes comprados no mês${eq ? " (média por cliente que comprou)" : ""}. Célula verde ou vermelha: mais de 10% acima ou abaixo do mesmo mês do ano anterior; passe o dedo ou o mouse para ver os dois números. ${eq ? "Toque no vendedor para abrir os clientes dele." : "Toque no cliente para abrir a ficha."} Atualizado ${H.meta && H.meta.atualizado_em ? dm(String(H.meta.atualizado_em).slice(0, 10)) + " às " + hm(H.meta.atualizado_em) : ""}.</p>`;
+    const filtrarBusca = () => { const q = semAcento(H.busca).trim(); t.querySelectorAll("tr[data-hl]").forEach((x) => { x.style.display = !q || semAcento(x.dataset.n).includes(q) || String(x.dataset.hl).includes(q) ? "" : "none"; }); };
+    filtrarBusca();
+    t.querySelectorAll("[data-hm]").forEach((x) => x.onclick = () => { H.met = x.dataset.hm; render(); });
+    t.querySelectorAll("[data-hf]").forEach((x) => x.onclick = () => { H.fil = x.dataset.hf; render(); });
+    t.querySelectorAll("[data-ho]").forEach((x) => x.onclick = () => { H.ordem = x.dataset.ho; render(); });
+    el("hiRef").onchange = (e) => { H.ref = e.target.value; render(); };
+    el("hiBusca").oninput = (e) => { H.busca = e.target.value; filtrarBusca(); };
+    el("hiCsv").onclick = () => histCsv(H, linhas, meses, ref);
+    t.querySelectorAll("tr[data-hl]").forEach((x) => x.onclick = () => {
+      if (eq) { S.sel = String(x.dataset.hl); LS.set("mc.sel", S.sel); casco(); render(); } else abrirLoja(Number(x.dataset.hl));
+    });
   }
 
   // ------------------------------------------------------------------ MONITORAMENTO DE ENTREGAS (desempenho dos motoristas)

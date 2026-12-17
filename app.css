@@ -140,3 +140,22 @@ body.modo-pg .ap-main { max-width: none; padding: 10px 10px 0; }
 .sbar { display: inline-block; width: 54px; height: 7px; background: #eef0f3; border-radius: 4px; margin-right: 7px; vertical-align: middle; overflow: hidden; }
 .sbar i { display: block; height: 100%; border-radius: 4px; } .sbar .b1 { background: var(--brand); } .sbar .b2 { background: var(--bad); } .sbar .b3 { background: var(--warn); }
 @media (min-width: 700px) { .tiles:has(.tile:nth-child(6):last-child) { grid-template-columns: repeat(3, 1fr); } }
+
+/* histórico do cliente mês a mês */
+.hsel { border: 1px solid var(--line); border-radius: 999px; padding: 6px 10px; font-size: 13px; background: #fff; margin-left: auto; flex: 0 0 auto; width: auto; max-width: 220px; }
+.chips .chip[data-hm], .chips .chip[data-hf], .chips .chip[data-ho] { white-space: nowrap; flex: 0 0 auto; }
+.histtab { background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); overflow: auto; max-height: 72vh; margin-top: 6px; }
+.histtab table { border-collapse: separate; border-spacing: 0; font-size: 12.5px; width: 100%; }
+.histtab th, .histtab td { padding: 7px 9px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; height: 31px; box-sizing: border-box; }
+.histtab thead th { position: sticky; top: 0; background: #f3f4f7; z-index: 3; font-size: 11.5px; color: var(--muted); font-weight: 650; }
+.histtab thead tr.tot td { position: sticky; top: 31px; background: #fbf7f8; z-index: 3; font-weight: 700; }
+.histtab thead tr.tot2 td { position: sticky; top: 62px; background: #fbf7f8; z-index: 3; color: var(--muted); }
+.histtab .fx { position: sticky; left: 0; z-index: 2; background: #fff; text-align: left; max-width: 240px; min-width: 150px; overflow: hidden; text-overflow: ellipsis; border-right: 1px solid var(--line); }
+.histtab tbody .fx { height: auto; }
+.histtab thead .fx { z-index: 5; background: #f3f4f7; } .histtab thead tr.tot .fx, .histtab thead tr.tot2 .fx { background: #fbf7f8; z-index: 5; }
+.histtab .fx small { display: block; color: var(--muted); font-size: 10.5px; font-weight: 400; }
+.histtab .dq { background: #faf5f6; font-weight: 650; } .histtab thead th.dq { background: #ede3e6; color: var(--brand); }
+.histtab td.z { color: #c3c7cf; font-weight: 400; } .histtab td.neg { color: var(--bad); }
+.histtab td.up { color: var(--ok); } .histtab td.dn { color: var(--bad); }
+.histtab tbody tr { cursor: pointer; } .histtab tbody tr:hover td { background: #f7f8fa; } .histtab tbody tr:hover td.dq { background: #f3eaec; }
+@media (max-width: 700px) { .histtab .fx { max-width: 140px; min-width: 120px; } .histtab th, .histtab td { padding: 6px 7px; } }
