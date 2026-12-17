@@ -142,6 +142,11 @@ body.modo-pg .ap-main { max-width: none; padding: 10px 10px 0; }
 @media (min-width: 700px) { .tiles:has(.tile:nth-child(6):last-child) { grid-template-columns: repeat(3, 1fr); } }
 
 /* histórico do cliente mês a mês */
+.histf { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; margin: 0 0 12px; padding: 10px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); }
+.histf label { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--muted); font-weight: 600; min-width: 150px; }
+.histf label.g { flex: 1; min-width: 240px; }
+.histf select, .histf input { border: 1px solid var(--line); border-radius: 9px; padding: 7px 9px; font-size: 13.5px; background: #fff; color: var(--ink, #1c2330); font-weight: 400; width: 100%; box-sizing: border-box; }
+.histf .hcli { display: flex; gap: 6px; align-items: center; } .histf .hcli input { flex: 1; min-width: 0; } .histf .hcli button { flex: 0 0 auto; }
 .hsel { border: 1px solid var(--line); border-radius: 999px; padding: 6px 10px; font-size: 13px; background: #fff; margin-left: auto; flex: 0 0 auto; width: auto; max-width: 220px; }
 .chips .chip[data-hm], .chips .chip[data-hf], .chips .chip[data-ho] { white-space: nowrap; flex: 0 0 auto; }
 .histtab { background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); overflow: auto; max-height: 72vh; margin-top: 6px; }

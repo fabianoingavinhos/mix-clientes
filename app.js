@@ -1026,8 +1026,8 @@
   const mesMenos = (iso, n) => { let y = +iso.slice(0, 4), m = +iso.slice(5, 7) - 1 - n; y += Math.floor(m / 12); m = ((m % 12) + 12) % 12; return `${y}-${String(m + 1).padStart(2, "0")}-01`; };
   const histEquipe = () => !S.sel && P.role !== "vendedor";
   async function carregarHistorico() {
-    const chave = histEquipe() ? "equipe" : "v" + (S.sel || P.cod_vendedor || "");
     const H = S.hist;
+    const chave = H.cliQ ? "c:" + H.cliQ : histEquipe() ? "equipe" : "v" + (S.sel || P.cod_vendedor || "");
     if (H.chave === chave && (H.linhas || H.carregando || H.erro)) return;
     H.chave = chave; H.carregando = true; H.erro = null; H.linhas = null;
     try {
@@ -1041,6 +1041,17 @@
           for (let de = 0; de < 30000; de += 1000) { const { data, error } = await sb.rpc("historico_equipe").range(de, de + 999); if (error) throw error; out.push(...(data || [])); if (!data || data.length < 1000) break; }
           return out;
         });
+      } else if (H.cliQ) {
+        // busca de cliente em toda a base que o usuário pode ver (nome ou código), sem depender do vendedor escolhido
+        const q = H.cliQ, num = /^\d{1,9}$/.test(q) ? Number(q) : null, limpo = q.replace(/[%_,()*\\]/g, " ").trim();
+        rows = []; H.cortado = false;
+        for (let de = 0; ; de += 1000) {
+          let c = sb.from("cliente_historico").select("codcli,cliente,vendedor,mes,valor,mix,compras").order("codcli").order("mes").range(de, de + 999);
+          c = num != null ? c.eq("codcli", num) : c.ilike("cliente", `%${limpo}%`);
+          const { data, error } = await c; if (error) throw error;
+          rows.push(...(data || [])); if (!data || data.length < 1000) break;
+          if (rows.length >= 8000) { H.cortado = true; break; }
+        }
       } else {
         const cod = Number(S.sel || P.cod_vendedor);
         rows = await D.comVersao("hist:" + chave, m.data.atualizado_em, () => tudo("cliente_historico", "codcli,cliente,mes,valor,mix,compras", (q) => cod ? q.eq("cod_vendedor", cod) : q));
@@ -1050,10 +1061,10 @@
       const mapa = new Map(), equipe = chave === "equipe";
       rows.forEach((r) => {
         const id = equipe ? r.cod_vendedor : r.codcli; if (id == null) return;
-        let l = mapa.get(id); if (!l) { l = { id, nome: equipe ? (r.vendedor || "Vendedor " + id) : (r.cliente || "Cliente " + id), sub: equipe ? (r.supervisor || "") : "", m: {} }; mapa.set(id, l); }
+        let l = mapa.get(id); if (!l) { l = { id, nome: equipe ? (r.vendedor || "Vendedor " + id) : (r.cliente || "Cliente " + id), sub: equipe ? (r.supervisor || "") : (r.vendedor || ""), sup: equipe ? r.cod_supervisor : null, m: {} }; mapa.set(id, l); }
         l.m[String(r.mes).slice(0, 10)] = { valor: +r.valor || 0, mix: equipe ? (+r.mix_soma || 0) : (+r.mix || 0), compras: +r.compras || 0, clientes: equipe ? (+r.clientes || 0) : ((+r.compras || 0) > 0 ? 1 : 0) };
       });
-      H.linhas = [...mapa.values()]; H.equipe = equipe; H.meta = m.data;
+      H.linhas = [...mapa.values()]; H.equipe = equipe; H.meta = m.data; H.modoCli = !!H.cliQ && chave.startsWith("c:");
       H.mesMax = rows.reduce((a, r) => { const x = String(r.mes).slice(0, 10); return x > a ? x : a; }, "0000-00-00");
     } catch (e) { if (S.hist === H && H.chave === chave) H.erro = String(e.message || e); }
     if (S.hist !== H || H.chave !== chave) return;
@@ -1077,7 +1088,7 @@
     a.download = `Historico ${H.equipe ? "equipe" : "clientes"} ${rot.split(" ")[0]} ${mesRot(ref).replace("/", "-")}.csv`; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
   }
   function telaHistorico(t) {
-    const H = S.hist = S.hist || { met: "valor", fil: "todos", ordem: "nome", busca: "", ref: null };
+    const H = S.hist = S.hist || { met: "valor", fil: "todos", ordem: "nome", busca: "", ref: null, sup: "", cliQ: "" };
     carregarHistorico();
     if (H.erro) {
       const msg = H.erro === "tabela" ? "O histórico do cliente ainda não foi criado no banco (schema_historico_cliente.sql)."
@@ -1085,7 +1096,7 @@
       t.innerHTML = `<div class="vazio">${esc(msg)}<br><button class="btn sm" id="hiDeNovo" style="margin-top:10px">Tentar de novo</button></div>`;
       el("hiDeNovo").onclick = () => { S.hist = null; render(); }; return;
     }
-    if (!H.linhas) { t.innerHTML = `<div class="vazio">Carregando o histórico…</div>`; return; }
+    if (!H.linhas) { t.innerHTML = `<div class="vazio">${H.cliQ ? "Buscando o cliente…" : "Carregando o histórico…"}</div>`; return; }
     const mesHoje = hoje().slice(0, 8) + "01", topo = H.mesMax > mesHoje ? mesHoje : (H.mesMax < "2000" ? mesHoje : (H.mesMax < mesHoje ? mesHoje : H.mesMax));
     const refs = [...Array(13)].map((_, i) => mesMenos(topo, i));
     const ref = refs.includes(H.ref) ? H.ref : topo, refAnt = mesMenos(ref, 12);
@@ -1098,7 +1109,7 @@
       let t12 = 0, t12ant = 0; meses.forEach((mm) => { t12 += (l.m[mm] ? l.m[mm][met === "mix" ? "valor" : met] : 0) || 0; const ma = mesMenos(mm, 12); t12ant += (l.m[ma] ? l.m[ma][met === "mix" ? "valor" : met] : 0) || 0; });
       if (met === "mix") { const us = meses.map((mm) => V(l, mm)).filter((x) => x > 0), ua = meses.map((mm) => V(l, mesMenos(mm, 12))).filter((x) => x > 0); t12 = us.length ? us.reduce((x, y) => x + y, 0) / us.length : 0; t12ant = ua.length ? ua.reduce((x, y) => x + y, 0) / ua.length : 0; }
       return Object.assign({}, l, { a, b, dif: a - b, t12, t12ant });
-    }).filter((l) => meses.some((mm) => l.m[mm]) || l.m[refAnt]);
+    }).filter((l) => meses.some((mm) => l.m[mm]) || l.m[refAnt]).filter((l) => !eq || !H.sup || String(l.sup) === String(H.sup));
     const cont = { todos: linhas.length, queda: linhas.filter((l) => l.b > 0 && l.a > 0 && l.a < l.b).length, cresc: linhas.filter((l) => l.b > 0 && l.a > l.b).length, sem: linhas.filter((l) => l.b > 0 && l.a <= 0).length, novo: linhas.filter((l) => l.b <= 0 && l.a > 0).length };
     const filtro = { todos: () => true, queda: (l) => l.b > 0 && l.a > 0 && l.a < l.b, cresc: (l) => l.b > 0 && l.a > l.b, sem: (l) => l.b > 0 && l.a <= 0, novo: (l) => l.b <= 0 && l.a > 0 }[H.fil] || (() => true);
     const todasLinhas = linhas;
@@ -1111,8 +1122,19 @@
     const varCel = (a, b) => !b ? (a > 0 ? `<span class="tx-ok">novo</span>` : "") : `<span class="${a >= b ? "tx-ok" : "tx-bad"}">${a >= b ? "▲" : "▼"} ${Math.abs(Math.round((a / b - 1) * 100))}%</span>`;
     const cel = (l, mm) => { const v = V(l, mm), ant = V(l, mesMenos(mm, 12)); const cls = v < 0 ? "neg" : !v ? "z" : ant > 0 && v < ant * 0.9 ? "dn" : ant > 0 && v > ant * 1.1 ? "up" : ""; return `<td class="${cls}" title="${mesRot(mm)}: ${histFmt(v, met) || "0"} · ${mesRot(mesMenos(mm, 12))}: ${histFmt(ant, met) || "0"}">${histFmt(v, met) || "·"}</td>`; };
     const MAX = 400, vis = linhas.slice(0, MAX);
+    const sups = new Map(); S.clientes.forEach((c) => { if (c.cod_supervisor != null) sups.set(String(c.cod_supervisor), c.supervisor || "Supervisor " + c.cod_supervisor); });
+    if (eq) H.linhas.forEach((l) => { if (l.sup != null && !sups.has(String(l.sup))) sups.set(String(l.sup), l.sub || "Supervisor " + l.sup); });
+    const vendSup = new Map(); S.clientes.forEach((c) => { if (c.cod_vendedor != null) vendSup.set(Number(c.cod_vendedor), String(c.cod_supervisor ?? "")); });
+    const vends = vendedores().filter(([c]) => !H.sup || vendSup.get(c) === String(H.sup));
+    const podeEquipe = P.role !== "vendedor";
+    const barra = `<div class="histf">
+        ${P.role === "admin" && sups.size > 1 ? `<label>Supervisor<select id="hiSup"><option value="">Todos</option>${[...sups.entries()].sort((a, b) => String(a[1]).localeCompare(String(b[1]), "pt-BR")).map(([c, n]) => `<option value="${esc(c)}" ${String(H.sup) === c ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>` : ""}
+        ${podeEquipe ? `<label>Vendedor<select id="hiVend"><option value="">Todos (uma linha por vendedor)</option>${vends.map(([c, n]) => `<option value="${c}" ${String(S.sel) === String(c) ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></label>` : ""}
+        <label class="g">Cliente${podeEquipe ? " (em toda a equipe)" : ""}<span class="hcli"><input type="search" id="hiCli" placeholder="Nome ou código do cliente" value="${esc(H.cliQ || "")}"><button class="chip on" id="hiCliBt">Buscar</button>${H.cliQ ? `<button class="chip" id="hiCliX">✕ Limpar</button>` : ""}</span></label>
+      </div>
+      ${H.modoCli ? `<p class="muted" style="font-size:12.5px;margin:0 2px 8px">Resultado da busca por “${esc(H.cliQ)}”: ${linhas.length} cliente(s)${H.cortado ? " (lista cortada: refine a busca)" : ""}. O vendedor aparece embaixo do nome.</p>` : ""}`;
     const rotMet = HIST_MET.find((x) => x[0] === met)[1];
-    t.innerHTML = `
+    t.innerHTML = `${barra}
       <div class="chips">${HIST_MET.map(([v, l]) => `<span class="chip ${met === v ? "on" : ""}" data-hm="${v}">${l}</span>`).join("")}
         <select id="hiRef" class="hsel" title="Mês de referência">${refs.map((r) => `<option value="${r}" ${r === ref ? "selected" : ""}>${mesRot(r)}${r === mesHoje ? " (em andamento)" : ""}</option>`).join("")}</select></div>
       <div class="tiles">
@@ -1121,7 +1143,7 @@
         <div class="tile"><div class="l">Variação</div><div class="v ${varT == null ? "" : varT >= 0 ? "tx-ok" : "tx-bad"}">${varT == null ? "—" : (varT >= 0 ? "▲ " : "▼ ") + Math.abs(Math.round(varT * 100)) + "%"}</div><div class="s">${emAndamento ? "o mês atual ainda está em andamento" : "mês fechado x mês fechado"}</div></div>
         <div class="tile"><div class="l">${eq ? "Vendedores" : "Clientes"}</div><div class="v">${linhas.length}</div><div class="s">${cont.queda} em queda · ${cont.cresc} em crescimento · ${cont.sem} sem compra no mês</div></div>
       </div>
-      <div class="monf" style="margin-top:12px"><input type="search" id="hiBusca" placeholder="Buscar ${eq ? "vendedor" : "cliente"}…" value="${esc(H.busca || "")}">
+      <div class="monf" style="margin-top:12px"><input type="search" id="hiBusca" placeholder="Filtrar nesta lista…" value="${esc(H.busca || "")}">
         <button class="chip" id="hiCsv">⬇ Baixar planilha</button></div>
       <div class="chips">${HIST_FIL.map(([v, l]) => `<span class="chip ${H.fil === v ? "on" : ""}" data-hf="${v}">${l} · ${cont[v]}</span>`).join("")}</div>
       <div class="chips"><span class="muted" style="font-size:12.5px;align-self:center">Ordenar:</span>${HIST_ORD.map(([v, l]) => `<span class="chip ${H.ordem === v ? "on" : ""}" data-ho="${v}">${l}</span>`).join("")}</div>
@@ -1129,7 +1151,7 @@
         <thead><tr><th class="fx">${eq ? "Vendedor" : "Cliente"}</th><th class="dq">${mesRot(ref)}</th><th class="dq">${mesRot(refAnt)}</th><th>Var.</th>${meses.slice(1).map((mm) => `<th>${mesRot(mm)}</th>`).join("")}<th class="dq">${met === "mix" ? "Média 12m" : "12 meses"}</th><th class="dq">${met === "mix" ? "Média ano ant." : "12m anteriores"}</th></tr>
         <tr class="tot"><td class="fx">Total${H.fil !== "todos" ? " (filtro)" : ""}</td><td class="dq">${histFmt(TA.v, met) || "·"}</td><td class="dq">${histFmt(TB.v, met) || "·"}</td><td>${varCel(TA.v, TB.v)}</td>${meses.slice(1).map((mm) => `<td>${histFmt(tot(mm).v, met) || "·"}</td>`).join("")}<td class="dq"></td><td class="dq"></td></tr>
         <tr class="tot2"><td class="fx">Clientes que compraram</td><td class="dq">${TA.cli || "·"}</td><td class="dq">${TB.cli || "·"}</td><td>${varCel(TA.cli, TB.cli)}</td>${meses.slice(1).map((mm) => `<td>${tot(mm).cli || "·"}</td>`).join("")}<td class="dq"></td><td class="dq"></td></tr></thead>
-        <tbody>${vis.map((l) => `<tr data-hl="${l.id}" data-n="${esc(l.nome)}"><td class="fx"><b>${esc(l.nome)}</b>${eq && l.sub ? `<small>${esc(l.sub)}</small>` : !eq ? `<small>cód. ${l.id}</small>` : ""}</td>
+        <tbody>${vis.map((l) => `<tr data-hl="${l.id}" data-n="${esc(l.nome)}"><td class="fx"><b>${esc(l.nome)}</b>${eq && l.sub ? `<small>${esc(l.sub)}</small>` : !eq ? `<small>cód. ${l.id}${H.modoCli && l.sub ? " · " + esc(l.sub) : ""}</small>` : ""}</td>
           <td class="dq ${l.a < 0 ? "neg" : !l.a ? "z" : ""}">${histFmt(l.a, met) || "·"}</td><td class="dq ${!l.b ? "z" : ""}">${histFmt(l.b, met) || "·"}</td><td>${varCel(l.a, l.b)}</td>
           ${meses.slice(1).map((mm) => cel(l, mm)).join("")}<td class="dq">${histFmt(l.t12, met) || "·"}</td><td class="dq">${histFmt(l.t12ant, met) || "·"}</td></tr>`).join("")}</tbody>
       </table></div>
@@ -1144,6 +1166,11 @@
     el("hiRef").onchange = (e) => { H.ref = e.target.value; render(); };
     el("hiBusca").oninput = (e) => { H.busca = e.target.value; filtrarBusca(); };
     el("hiCsv").onclick = () => histCsv(H, linhas, meses, ref);
+    const hs = el("hiSup"); if (hs) hs.onchange = () => { H.sup = hs.value; if (S.sel && vendSup.get(Number(S.sel)) !== String(H.sup) && H.sup) { S.sel = ""; LS.set("mc.sel", S.sel); casco(); } H.cliQ = ""; render(); };
+    const hv = el("hiVend"); if (hv) hv.onchange = () => { S.sel = hv.value; LS.set("mc.sel", S.sel); H.cliQ = ""; casco(); render(); };
+    const buscarCli = () => { const q = String(el("hiCli").value || "").trim(); if (q && q.length < 3 && !/^\d+$/.test(q)) { el("hiCli").focus(); el("hiCli").placeholder = "Digite pelo menos 3 letras"; el("hiCli").value = ""; return; } H.cliQ = q; H.busca = ""; H.fil = "todos"; render(); };
+    el("hiCliBt").onclick = buscarCli; el("hiCli").onkeydown = (e) => { if (e.key === "Enter") buscarCli(); };
+    const hx = el("hiCliX"); if (hx) hx.onclick = () => { H.cliQ = ""; render(); };
     t.querySelectorAll("tr[data-hl]").forEach((x) => x.onclick = () => {
       if (eq) { S.sel = String(x.dataset.hl); LS.set("mc.sel", S.sel); casco(); render(); } else abrirLoja(Number(x.dataset.hl));
     });
