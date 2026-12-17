@@ -1417,6 +1417,118 @@
         ${e.comprovante ? `<div class="acts"><a class="chip" href="${esc(e.comprovante)}" target="_blank" rel="noopener">📄 Ver canhoto</a></div>` : ""}</div></div>`;
     }).join("");
   }
+  // ---- Mapa do dia: última posição conhecida de cada motorista (local da última baixa no aplicativo), o trajeto do dia
+  // e as entregas que ainda faltam (endereço do cliente). Não é rastreamento ao vivo: a posição só muda quando o motorista registra algo.
+  const LEAFLET_JS = "https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js", LEAFLET_CSS = "https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css";
+  const MAPA_CORES = ["#7a1f2b", "#1f6feb", "#1a7f37", "#b35900", "#8250df", "#0e7490", "#be185d", "#4d7c0f", "#9a3412", "#334155", "#a16207", "#0f766e", "#6d28d9", "#b91c1c", "#0369a1", "#15803d"];
+  const geoOk = (a, o) => a != null && o != null && +a > -35 && +a < 6 && +o > -75 && +o < -30;
+  const haTxt = (min) => min < 1 ? "agora" : min < 60 ? `há ${Math.round(min)} min` : `há ${Math.floor(min / 60)} h ${String(Math.round(min % 60)).padStart(2, "0")}`;
+  async function mapaBuscar(dia) {
+    const [ev, pend] = await Promise.all([
+      sb.rpc("entregas_monitor_eventos_dia", { p_motorista: null, p_ini: dia, p_fim: dia, p_so_problema: false }),
+      dia === hoje() ? sb.from("entregas").select("chave,numped,cliente,codcli,motorista,lat,lng,data_ref").eq("status", "em_rota").gte("data_ref", C.addDias(dia, -1)).lte("data_ref", dia).limit(1000) : Promise.resolve({ data: [] })
+    ]);
+    if (ev.error) throw new Error(monErro(String(ev.error.message)));
+    return { ev: ev.data || [], pend: pend.error ? [] : (pend.data || []) };
+  }
+  // organiza por motorista: pontos do dia em ordem de horário, última posição e entregas que faltam
+  function mapaMontar(dados, dia) {
+    const mots = new Map(), feitos = new Set();
+    const g = (nome) => { const n = nome || "(sem motorista)"; if (!mots.has(n)) mots.set(n, { nome: n, pts: [], pend: [], entregues: 0, problemas: 0 }); return mots.get(n); };
+    dados.ev.forEach((e) => {
+      const em = e.realizada_em || e.devolvida_em || e.adiada_em || e.chegada_em; if (!em) return;
+      const m = g(e.motorista), tipo = e.realizada_em ? "ok" : e.devolvida_em ? "dev" : e.adiada_em ? "adi" : "cheg";
+      if (tipo === "ok") { m.entregues++; feitos.add(String(e.numped)); } else if (tipo !== "cheg") { m.problemas++; feitos.add(String(e.numped)); }
+      if (geoOk(e.lat, e.lng)) m.pts.push({ lat: +e.lat, lng: +e.lng, em, tipo, cliente: e.cliente || (e.codcli ? "Cliente " + e.codcli : "Pedido " + e.numped), numped: e.numped, valor: e.valor });
+      if (!m.ult || em > m.ult) m.ult = em;
+    });
+    const vistos = new Set();
+    dados.pend.forEach((p) => {
+      const ped = String(p.numped || p.chave); if (feitos.has(ped) || vistos.has(ped) || !geoOk(p.lat, p.lng)) return; vistos.add(ped);
+      g(String(p.motorista || "").trim()).pend.push({ lat: +p.lat, lng: +p.lng, cliente: p.cliente || (p.codcli ? "Cliente " + p.codcli : "Pedido " + ped), numped: ped, saiu: p.data_ref });
+    });
+    const agora = Date.now(), ehHoje = dia === hoje();
+    const lista = [...mots.values()].map((m) => {
+      m.pts.sort((a, b) => String(a.em).localeCompare(String(b.em)));
+      m.pos = m.pts.length ? m.pts[m.pts.length - 1] : null;
+      m.min = m.ult ? (agora - new Date(m.ult).getTime()) / 60000 : null;
+      m.parado = ehHoje && m.min != null && m.min > 120 && m.pend.length > 0;
+      return m;
+    }).sort((a, b) => (b.pos ? 1 : 0) - (a.pos ? 1 : 0) || String(b.ult || "").localeCompare(String(a.ult || "")) || a.nome.localeCompare(b.nome, "pt-BR"));
+    lista.forEach((m, i) => { m.cor = MAPA_CORES[i % MAPA_CORES.length]; });
+    return lista;
+  }
+  function mapaDesenhar(m) {
+    const L = window.L, M = m.mapaObj; if (!L || !M || !m.mapaLista) return;
+    M.camada.clearLayers();
+    const visiveis = m.mapaLista.filter((x) => !m.mapaMot || x.nome === m.mapaMot), limites = [];
+    visiveis.forEach((x) => {
+      if (m.mapaPend !== false) x.pend.forEach((p) => { limites.push([p.lat, p.lng]);
+        L.circleMarker([p.lat, p.lng], { radius: 6, color: x.cor, weight: 2, fillColor: "#fff", fillOpacity: 1 }).bindPopup(`<b>${esc(p.cliente)}</b><br>a entregar · pedido ${esc(p.numped)}<br>${esc(x.nome)}${p.saiu ? "<br>saiu em " + dm(p.saiu) : ""}`).addTo(M.camada); });
+      if (x.pts.length > 1) L.polyline(x.pts.map((p) => [p.lat, p.lng]), { color: x.cor, weight: 3, opacity: 0.55 }).addTo(M.camada);
+      x.pts.forEach((p, i) => { limites.push([p.lat, p.lng]);
+        const rot = p.tipo === "ok" ? "entregue" : p.tipo === "dev" ? "devolvida" : p.tipo === "adi" ? "adiada" : "chegou";
+        L.circleMarker([p.lat, p.lng], { radius: 6, color: "#fff", weight: 1.5, fillColor: p.tipo === "ok" || p.tipo === "cheg" ? x.cor : "#d1242f", fillOpacity: 0.95 })
+          .bindPopup(`<b>${i + 1}. ${esc(p.cliente)}</b><br>${rot} às ${hm(p.em)}${p.valor ? " · " + brl(p.valor) : ""}<br>${esc(x.nome)} · pedido ${esc(p.numped)}`).addTo(M.camada); });
+      if (x.pos) L.marker([x.pos.lat, x.pos.lng], { zIndexOffset: 1000, icon: L.divIcon({ className: "", iconSize: null, html: `<div class="mappin${x.parado ? " parado" : ""}" style="--c:${x.cor}">🚚 ${esc(x.nome.split(" ").slice(0, 2).join(" "))}<small>${hm(x.ult)}</small></div>` }) })
+        .bindPopup(`<b>${esc(x.nome)}</b><br>última baixa às ${hm(x.ult)}${x.min != null && m.mapaDiaSel === hoje() ? " (" + haTxt(x.min) + ")" : ""}<br>${esc(x.pos.cliente)}<br>${x.entregues} entregue(s) · ${x.pend.length} a entregar`).addTo(M.camada);
+    });
+    if (limites.length && (m.mapaAjustar || !M.ajustado)) { M.mapa.fitBounds(limites, { padding: [40, 40], maxZoom: 15 }); M.ajustado = true; m.mapaAjustar = false; }
+  }
+  async function mapaAtualizar(m, t, silencioso) {
+    const dia = m.mapaDiaSel;
+    try {
+      const dados = await mapaBuscar(dia);
+      if (S.mon !== m || !m.mapa || m.mapaDiaSel !== dia) return;
+      m.mapaLista = mapaMontar(dados, dia); m.mapaErro = null; m.mapaEm = Date.now();
+    } catch (e) { if (S.mon !== m || !m.mapa) return; m.mapaErro = String(e.message || e); }
+    if (S.rota !== "motoristas") return;
+    mapaLista(m, t); mapaDesenhar(m);
+  }
+  function mapaLista(m, t) {
+    const box = t.querySelector("#mapaLista"); if (!box) return;
+    if (m.mapaErro) { box.innerHTML = `<div class="msg err">${esc(m.mapaErro)}</div>`; return; }
+    if (!m.mapaLista) { box.innerHTML = `<div class="vazio">Buscando as posições…</div>`; return; }
+    const ehHoje = m.mapaDiaSel === hoje(), com = m.mapaLista.filter((x) => x.pos), sem = m.mapaLista.filter((x) => !x.pos && x.pend.length);
+    const inf = t.querySelector("#mapaInfo"); if (inf) inf.textContent = `${com.length} motorista(s) com posição · ${m.mapaLista.reduce((s, x) => s + x.entregues, 0)} entregas feitas · ${m.mapaLista.reduce((s, x) => s + x.pend.length, 0)} a entregar${m.mapaEm ? " · atualizado às " + hm(m.mapaEm) : ""}`;
+    box.innerHTML = (com.length ? com.map((x) => `<div class="it ${m.mapaMot === x.nome ? "sel" : ""}" data-mm="${esc(x.nome)}"><div class="st" style="background:${x.cor};color:#fff">🚚</div><div class="bd">
+        <div class="t">${esc(x.nome)}</div>
+        <div class="d">última baixa ${hm(x.ult)}${ehHoje && x.min != null ? ` (${haTxt(x.min)})` : ""} · ${x.entregues} entregue(s) · ${x.pend.length} a entregar${x.problemas ? ` · <span class="tx-bad">${x.problemas} adiada(s)/devolvida(s)</span>` : ""}</div>
+        ${x.parado ? `<div class="d tx-bad">⚠ sem registrar nada há mais de 2 horas, com entregas a fazer</div>` : ""}</div></div>`).join("") : `<div class="vazio">Nenhum motorista registrou entrega com localização ${ehHoje ? "hoje ainda" : "neste dia"}.</div>`)
+      + (sem.length ? `<div class="ap-h">Sem posição <span class="muted">têm entregas a fazer e nenhuma baixa no aplicativo ${ehHoje ? "hoje" : "no dia"}</span></div>` + sem.map((x) => `<div class="it ${m.mapaMot === x.nome ? "sel" : ""}" data-mm="${esc(x.nome)}"><div class="st warn">?</div><div class="bd"><div class="t">${esc(x.nome)}</div><div class="d">${x.pend.length} entrega(s) a fazer (aparecem no mapa pelo endereço do cliente)</div></div></div>`).join("") : "");
+    box.querySelectorAll("[data-mm]").forEach((x) => x.onclick = () => { m.mapaMot = m.mapaMot === x.dataset.mm ? null : x.dataset.mm; m.mapaAjustar = true; mapaLista(m, t); mapaDesenhar(m); });
+  }
+  function telaMapa(t, m) {
+    m.mapaDiaSel = m.mapaDiaSel || hoje();
+    t.innerHTML = `<div class="chips"><span class="chip" id="mapaVoltar">‹ Indicadores</span>
+        <span class="chip ${m.mapaDiaSel === hoje() ? "on" : ""}" data-md2="${hoje()}">Hoje</span><span class="chip ${m.mapaDiaSel === C.addDias(hoje(), -1) ? "on" : ""}" data-md2="${C.addDias(hoje(), -1)}">Ontem</span>
+        <input type="date" id="mapaData" class="hsel" style="margin-left:0" value="${m.mapaDiaSel}" max="${hoje()}">
+        <span class="chip ${m.mapaPend !== false ? "on" : ""}" id="mapaPendBt">○ A entregar</span><span class="chip" id="mapaTodos">Ver todos</span><span class="chip" id="mapaRec">↻ Atualizar</span></div>
+      <p class="muted" id="mapaInfo" style="font-size:12.5px;margin:0 2px 8px">Buscando…</p>
+      <div class="mapgrid"><div id="mapaBox" class="mapbox"><div class="vazio">Carregando o mapa…</div></div><div id="mapaLista" class="lst maplst"></div></div>
+      <p class="muted" style="font-size:12px;margin:10px 2px">O caminhão marca o local da <b>última baixa</b> que o motorista registrou no aplicativo (chegada, entrega, adiamento ou devolução) — não é rastreamento ao vivo: entre uma entrega e outra ele fica parado no último cliente. Bolinha cheia = entrega feita, na ordem do dia; vermelha = adiada ou devolvida; bolinha vazada = entrega que ainda falta, no endereço do cliente. Motorista que não usa o aplicativo não tem posição. Atualiza sozinho a cada 2 minutos.</p>`;
+    const sair = () => { if (m.mapaTimer) { clearInterval(m.mapaTimer); m.mapaTimer = null; } if (m.mapaObj) { try { m.mapaObj.mapa.remove(); } catch (_) {} m.mapaObj = null; } };
+    sair();
+    el("mapaVoltar").onclick = () => { sair(); m.mapa = false; render(); };
+    t.querySelectorAll("[data-md2]").forEach((x) => x.onclick = () => { m.mapaDiaSel = x.dataset.md2; m.mapaLista = null; m.mapaMot = null; render(); });
+    el("mapaData").onchange = (e) => { if (e.target.value) { m.mapaDiaSel = e.target.value; m.mapaLista = null; m.mapaMot = null; render(); } };
+    el("mapaPendBt").onclick = () => { m.mapaPend = m.mapaPend === false; render(); };
+    el("mapaTodos").onclick = () => { m.mapaMot = null; m.mapaAjustar = true; mapaLista(m, t); mapaDesenhar(m); };
+    el("mapaRec").onclick = () => mapaAtualizar(m, t);
+    mapaLista(m, t);
+    if (!document.getElementById("leafletCss")) { const l = document.createElement("link"); l.id = "leafletCss"; l.rel = "stylesheet"; l.href = LEAFLET_CSS; document.head.appendChild(l); }
+    carregarScript(LEAFLET_JS).then(() => {
+      if (S.mon !== m || !m.mapa || S.rota !== "motoristas" || !document.getElementById("mapaBox")) return;
+      const L = window.L, box = el("mapaBox"); box.innerHTML = "";
+      const mapa = L.map(box, { zoomControl: true, attributionControl: true }).setView([-8.05, -34.9], 9);
+      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "&copy; OpenStreetMap" }).addTo(mapa);
+      m.mapaObj = { mapa, camada: L.layerGroup().addTo(mapa), ajustado: false };
+      mapaDesenhar(m);
+      mapaAtualizar(m, t);
+      m.mapaTimer = setInterval(() => { if (S.mon !== m || !m.mapa || S.rota !== "motoristas" || !document.getElementById("mapaBox")) { sair(); return; } if (m.mapaDiaSel === hoje()) mapaAtualizar(m, t, true); }, 120000);
+    }).catch(() => { const b = document.getElementById("mapaBox"); if (b) b.innerHTML = `<div class="msg err">Não consegui carregar o mapa. Verifique a internet e toque em Atualizar.</div>`; mapaAtualizar(m, t); });
+  }
+
   const semAcento = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
   function monFiltrarLista(t, busca) {
     const q = semAcento(busca).trim();
@@ -1425,10 +1537,11 @@
   function telaMotoristas(t) {
     if (!PERM("monitor_entregas")) { t.innerHTML = `<div class="vazio">Esta rotina não está liberada para o seu usuário. Peça ao administrador (Administração › Usuários › Rotinas liberadas).</div>`; return; }
     const m = S.mon = S.mon || { periodo: "mes", ordem: "entregas", mot: null, dia: null, fMot: [], fVeic: "", fDow: [], busca: "", filtros: false };
+    if (m.mapa) { telaMapa(t, m); return; }
     const [ini, fim] = monFaixa(m.periodo), [pIni, pFim] = monAnterior(m.periodo, ini, fim);
     monCarregar();
     const nFiltros = (m.mot ? 0 : m.fMot.length) + (m.fVeic ? 1 : 0) + m.fDow.length;
-    const chips = `<div class="chips">${MON_PER.map(([v, l]) => `<span class="chip ${m.periodo === v ? "on" : ""}" data-mp="${v}">${l}</span>`).join("")}</div>
+    const chips = `<div class="chips">${MON_PER.map(([v, l]) => `<span class="chip ${m.periodo === v ? "on" : ""}" data-mp="${v}">${l}</span>`).join("")}<span class="chip mapbt" id="monMapaBt">🗺 Mapa do dia</span></div>
       <p class="muted" style="font-size:12.5px;margin:0 2px 10px">${ini === fim ? dm(ini) : `${dm(ini)} a ${dm(fim)}`} · fonte: Fusion (baixas feitas pelo motorista no aplicativo)</p>`;
     const ligar = () => {
       t.querySelectorAll("[data-mp]").forEach((x) => x.onclick = () => { m.periodo = x.dataset.mp; m.dia = null; render(); });
@@ -1440,6 +1553,7 @@
       t.querySelectorAll("[data-fd]").forEach((x) => x.onclick = () => { alt(m.fDow, +x.dataset.fd); m.dia = null; render(); });
       t.querySelectorAll("[data-prob]").forEach((x) => x.onclick = () => monAbrirProb(m.mot));
       t.querySelectorAll(".bd[data-cli]").forEach((x) => x.onclick = () => abrirLoja(+x.dataset.cli));
+      const mb = el("monMapaBt"); if (mb) mb.onclick = () => { m.mapa = true; render(); window.scrollTo(0, 0); };
       const fb = el("monFbt"); if (fb) fb.onclick = () => { m.filtros = !m.filtros; render(); };
       const fl = el("monLimpa"); if (fl) fl.onclick = () => { m.fMot = []; m.fVeic = ""; m.fDow = []; m.dia = null; render(); };
       const fv = el("monVeic"); if (fv) fv.onchange = () => { m.fVeic = fv.value; m.dia = null; render(); };

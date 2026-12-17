@@ -147,6 +147,14 @@ body.modo-pg .ap-main { max-width: none; padding: 10px 10px 0; }
 .histf label.g { flex: 1; min-width: 240px; }
 .histf select, .histf input { border: 1px solid var(--line); border-radius: 9px; padding: 7px 9px; font-size: 13.5px; background: #fff; color: var(--ink, #1c2330); font-weight: 400; width: 100%; box-sizing: border-box; }
 .histf .hcli { display: flex; gap: 6px; align-items: center; } .histf .hcli input { flex: 1; min-width: 0; } .histf .hcli button { flex: 0 0 auto; }
+.chip.mapbt { margin-left: auto; border-color: var(--brand); color: var(--brand); font-weight: 650; }
+.mapgrid { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 12px; align-items: start; }
+.mapbox { height: 68vh; min-height: 380px; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; background: #eef0f3; box-shadow: var(--shadow); z-index: 0; }
+.maplst { max-height: 68vh; overflow: auto; } .maplst .it { cursor: pointer; } .maplst .it.sel { outline: 2px solid var(--brand); outline-offset: -2px; background: #fbf5f6; }
+.mappin { transform: translate(-50%, -115%); display: inline-flex; flex-direction: column; align-items: center; white-space: nowrap; background: var(--c, #7a1f2b); color: #fff; font: 650 12px/1.15 system-ui, sans-serif; padding: 4px 8px; border-radius: 9px; box-shadow: 0 2px 6px rgba(0,0,0,.35); border: 2px solid #fff; }
+.mappin small { font-weight: 500; font-size: 10.5px; opacity: .9; } .mappin.parado { border-color: #ffd33d; }
+.mappin::after { content: ""; position: absolute; left: 50%; bottom: -8px; transform: translateX(-50%); border: 6px solid transparent; border-top-color: var(--c, #7a1f2b); border-bottom: 0; }
+@media (max-width: 900px) { .mapgrid { grid-template-columns: 1fr; } .mapbox { height: 55vh; } .maplst { max-height: none; } }
 .hsel { border: 1px solid var(--line); border-radius: 999px; padding: 6px 10px; font-size: 13px; background: #fff; margin-left: auto; flex: 0 0 auto; width: auto; max-width: 220px; }
 .chips .chip[data-hm], .chips .chip[data-hf], .chips .chip[data-ho] { white-space: nowrap; flex: 0 0 auto; }
 .histtab { background: var(--card); border: 1px solid var(--line); border-radius: 14px; box-shadow: var(--shadow); overflow: auto; max-height: 72vh; margin-top: 6px; }
