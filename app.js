@@ -1843,6 +1843,39 @@
     if (!c.itens.length && !c.erro && window.matchMedia("(min-width: 900px)").matches) inp.focus();
   }
 
+  // ---- DANFE e canhoto pedidos por outra tela (Cobrança): os mesmos caminhos da tela Canhotos, sem passar por ela.
+  // danfeDireto abre a aba já no clique (precisa ser chamado direto do clique) e coloca o PDF nela quando fica pronto.
+  async function danfeDireto(n) {
+    let aba = null;
+    try { aba = window.open("", "_blank"); if (aba) aba.document.write(`<title>NF ${n.numnota}</title><p style="font:16px system-ui;padding:24px">Montando o PDF da NF ${n.numnota}…</p>`); } catch (_) { aba = null; }
+    try {
+      const [r] = await Promise.all([canNfXml(n), ...LIBS_DANFE.map(carregarScript)]);
+      const JsPDF = window.jspdf && window.jspdf.jsPDF;
+      if (!JsPDF || !window.MixDanfe) throw new Error("o gerador de PDF não carregou. Tente de novo.");
+      const nf = MixDanfe.ler(r.xml), blob = MixDanfe.montar(JsPDF, nf, { cancelada: !!(r.info && r.info.cancelada), protocolo: r.info && r.info.protocolo }).output("blob");
+      if (aba && !aba.closed) { const url = URL.createObjectURL(blob); aba.location.replace(url); setTimeout(() => URL.revokeObjectURL(url), 10 * 60000); }
+      else { baixarArquivo(blob, MixDanfe.nomeArquivo(nf)); toast("PDF da NF baixado: " + MixDanfe.nomeArquivo(nf)); }
+    } catch (e) { if (aba && !aba.closed) aba.close(); throw new Error(canPdfErro(String(e.message || e))); }
+  }
+  // Devolve a linha de canhoto_consultas respondida (guardada nas últimas 12 h com foto, ou pedida agora ao agente)
+  async function canhotoDireto(nf) {
+    const num = Number(nf);
+    const { data: ja, error: e0 } = await sb.from("canhoto_consultas").select("*").eq("numnota", num).eq("status", "ok")
+      .gte("criado_em", new Date(Date.now() - 12 * 3600e3).toISOString()).order("id", { ascending: false }).limit(5);
+    if (e0) throw new Error(canErro(e0.message));
+    const guardada = (ja || []).find((x) => (x.resultado?.entregas || []).some((e) => (e.fotos || []).length));
+    if (guardada) return guardada;
+    const { data: novo, error } = await sb.from("canhoto_consultas").insert({ numnota: num }).select("id").single();
+    if (error) throw new Error(canErro(error.message));
+    const t0 = Date.now();
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 2000));
+      const { data: r } = await sb.from("canhoto_consultas").select("*").eq("id", novo.id).maybeSingle();
+      if (r && r.status !== "pendente") return r;
+      if (Date.now() - t0 > 150000) throw new Error("O agente do Winthor não respondeu. Tente de novo em alguns minutos.");
+    }
+  }
+
   // ------------------------------------------------------------------ COBRANÇA E INADIMPLÊNCIA
   // A tela inteira fica em cobranca.js (carregado só quando alguém abre); aqui só as ferramentas que ela usa.
   function telaCobranca(t) {
@@ -1854,7 +1887,7 @@
     }
     MixCobranca.tela(t, { sb, S, P, PERM, D, tudo, esc, brl, hoje, render, abrirContato, abrirLoja,
       definirVendedor: (v) => { if (!SUP || String(S.sel || "") === String(v || "")) return; S.sel = String(v || ""); LS.set("mc.sel", S.sel); casco(); },
-      irCanhoto: (nf) => { location.hash = "#canhotos"; setTimeout(() => { if (S.can) canBuscar(String(nf), false); }, 150); } });
+      danfe: danfeDireto, canhoto: canhotoDireto });
   }
 
   // ------------------------------------------------------------------ AVISOS

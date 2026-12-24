@@ -105,7 +105,7 @@
       if (m.error) throw new Error(/does not exist|schema cache|relation/i.test(m.error.message) ? "tabela" : m.error.message);
       if (!m.data || !m.data.atualizado_em) throw new Error("vazio");
       const [tit, mov] = await Promise.all([
-        ctx.D.comVersao("cobranca:t", m.data.atualizado_em, () => ctx.tudo("cobranca_titulos", "codcli,cliente,fantasia,telefone,telefone2,email,cidade,bloqueado,limite,cod_vendedor,vendedor,cod_supervisor,supervisor,duplic,prest,codcob,cobranca,filial,emissao,vencimento,valor")),
+        ctx.D.comVersao("cobranca:t", m.data.atualizado_em, () => ctx.tudo("cobranca_titulos", "codcli,cliente,fantasia,telefone,telefone2,email,cidade,bloqueado,limite,cod_vendedor,vendedor,cod_supervisor,supervisor,duplic,prest,codcob,cobranca,filial,numtransvenda,emissao,vencimento,valor")),
         ctx.D.comVersao("cobranca:m", m.data.atualizado_em, () => ctx.tudo("cobranca_movimento", "dia,cod_vendedor,cod_supervisor,emitido,recebido,rec_atraso,rec_dias_pond"))
       ]);
       K.titulos = tit; K.mov = mov; K.meta = m.data;
@@ -175,12 +175,31 @@
         ${P.role !== "financeiro" ? `<span class="chip" data-contato="${c.codcli}">✍ Registrar contato</span>` : ""}
         ${S.cli && S.cli.get && S.cli.get(c.codcli) ? `<span class="chip" data-loja="${c.codcli}">🏪 Ficha</span>` : ""}
         <span class="chip ${F.aberto === c.codcli ? "on" : ""}" data-abrir="${c.codcli}">${F.aberto === c.codcli ? "▾" : "▸"} ${c.qtd} título(s)</span></div>`; };
+    // NF (DANFE em PDF) e canhoto da entrega, pedidos ao agente como na tela Canhotos; só para quem tem a rotina Canhotos
+    K.nf = K.nf || {}; K.canh = K.canh || {};
+    const dh = (s) => s ? `${String(s).slice(8, 10)}/${String(s).slice(5, 7)}/${String(s).slice(0, 4)}${String(s).length > 10 ? " " + String(s).slice(11, 16) : ""}` : "";
+    const ENTREGA = { entregue: "✔ Entregue", em_rota: "🚚 Em rota", pendente: "Aguardando saída", cancelada: "✕ Carga cancelada" };
+    const chaveNF = (x) => `${x.duplic}|${x.filial || ""}`;
+    const botoesNF = (x) => { if (!/^\d+$/.test(String(x.duplic || ""))) return ""; const k = chaveNF(x), n = K.nf[k], c = K.canh[x.duplic];
+      return `<span class="chip" data-nfpdf="${esc(k)}" data-trans="${x.numtransvenda ?? ""}" title="Abrir a nota fiscal (DANFE) em PDF">${n && n.buscando ? "⏳ Buscando…" : "🧾 NF"}</span> <span class="chip ${c && !c.buscando ? "on" : ""}" data-canh="${esc(x.duplic)}" title="Ver o canhoto assinado da entrega">${c && c.buscando ? "⏳ Buscando…" : "📄 Canhoto"}</span>`; };
+    const blocoCanhoto = (x) => { const c = K.canh[x.duplic], n = K.nf[chaveNF(x)]; if (!(c && !c.buscando) && !(n && n.erro)) return "";
+      const r = c && c.r, res = r && r.resultado, ents = (res && res.entregas) || [];
+      const corpoC = !c || c.buscando ? "" : c.erro ? `<div class="msg err" style="margin:0">Canhoto: ${esc(c.erro)}</div>`
+        : r.status === "erro" ? `<div class="msg err" style="margin:0">Não foi possível consultar o canhoto: ${esc(r.mensagem || "erro")}</div>`
+        : !ents.length ? `<div class="msg info" style="margin:0">${esc(r.mensagem || "Não há entrega desta nota no Fusion.")}</div>`
+        : ents.map((e) => `<div style="margin-bottom:8px"><b>${ENTREGA[e.status] || ENTREGA.pendente}${e.entregue_em ? " em " + dh(e.entregue_em) : ""}</b>
+            <span class="muted">${[e.carga ? "carga " + esc(e.carga) : "", e.saida_em ? "saiu " + dh(e.saida_em) : "", e.motorista ? "motorista " + esc(e.motorista) : "", e.canhoto_em ? "canhoto enviado " + dh(e.canhoto_em) : ""].filter(Boolean).join(" · ")}</span>
+            ${e.ocorrencia ? `<div style="color:var(--bad)">⚠ ${esc(e.ocorrencia)}</div>` : ""}
+            ${(e.fotos || []).length ? `<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:6px">${e.fotos.map((f, i) => `<div><a href="${esc(f.url)}" target="_blank" rel="noopener"><img src="${esc(f.url)}" alt="Canhoto da NF ${esc(x.duplic)}" loading="lazy" style="display:block;max-width:min(100%,420px);max-height:320px;border-radius:10px;border:1px solid var(--line)"></a>
+                <div class="acts"><a class="chip" href="${esc(f.url)}" target="_blank" rel="noopener">📄 Abrir canhoto${e.fotos.length > 1 ? " " + (i + 1) : ""}</a><span class="chip" data-copiar="${esc(f.url)}">🔗 Copiar link</span></div></div>`).join("")}</div>`
+              : `<div class="muted" style="margin-top:4px">${e.status === "entregue" ? "Entrega sem foto de canhoto no Fusion." : "Ainda não há canhoto: a entrega não foi concluída."}</div>`}</div>`).join("");
+      return `<tr><td colspan="12" style="text-align:left;white-space:normal;background:#fafbfc;padding:10px 12px">${n && n.erro ? `<div class="msg err" style="margin:0 0 8px">PDF da NF: ${esc(n.erro)}</div>` : ""}${corpoC}</td></tr>`; };
     const tabTitulos = (lista, comCliente) => `<div class="card histtab" style="margin-top:8px"><table>
         <thead><tr>${comCliente ? `<th class="fx">Cliente</th>` : ""}<th>NF / parcela</th><th>Emissão</th><th>Vencimento</th><th>Situação</th><th>Valor</th><th>Cobrança</th>${comCliente ? "<th>Vendedor</th>" : ""}${podeNF ? "<th></th>" : ""}</tr></thead>
         <tbody>${lista.map((x) => `<tr>${comCliente ? `<td class="fx"><b>${esc(x.cliente || "Cliente " + x.codcli)}</b><small>cód. ${x.codcli}${x.bloqueado ? " · bloqueado" : ""}${x.telefone ? " · " + esc(x.telefone) : ""}${x.email ? " · " + esc(x.email) : ""}</small></td>` : ""}
           <td>${esc(x.duplic || "")}${x.prest ? "-" + esc(x.prest) : ""}</td><td>${d(x.emissao)}</td><td>${d(x.vencimento)}</td>
           <td class="${x.dias > 30 ? "tx-bad" : x.dias > 0 ? "tx-warn" : ""}">${diasTxt(x.dias)}</td><td style="text-align:right"><b>${brl(x.valor)}</b></td><td>${esc(x.cobranca || x.codcob || "")}</td>
-          ${comCliente ? `<td>${esc(x.vendedor || "")}</td>` : ""}${podeNF ? `<td>${/^\d+$/.test(String(x.duplic || "")) ? `<span class="chip" data-nf="${esc(x.duplic)}">🧾 NF</span>` : ""}</td>` : ""}</tr>`).join("")}</tbody></table></div>`;
+          ${comCliente ? `<td>${esc(x.vendedor || "")}</td>` : ""}${podeNF ? `<td style="text-align:left">${botoesNF(x)}</td>` : ""}</tr>${podeNF ? blocoCanhoto(x) : ""}`).join("")}</tbody></table></div>`;
 
     const visClientes = () => R.clientes.slice(0, F.lim).map((c) => `<div class="it"><div class="st ${stCls(c.dias)}" title="${diasTxt(c.dias)}">${c.dias > 0 ? c.dias : c.dias === 0 ? "hoje" : "•"}</div><div class="bd">
         <div class="t">${esc(c.nome)} <span style="font-weight:750;white-space:nowrap">· ${brl(c.valor)}</span>${c.bloqueado ? ` <span class="badge bad">bloqueado</span>` : ""}${c.limite > 0 && c.aberto > c.limite ? ` <span class="badge warn">acima do limite</span>` : ""}</div>
@@ -244,7 +263,20 @@
     todos("[data-contato]", (x) => x.onclick = () => ctx.abrirContato(Number(x.dataset.contato)));
     todos("[data-loja]", (x) => x.onclick = () => ctx.abrirLoja(Number(x.dataset.loja)));
     todos("[data-copiar]", (x) => x.onclick = async () => { try { await navigator.clipboard.writeText(x.dataset.copiar); x.textContent = "✔ Copiado"; } catch (_) { x.textContent = x.dataset.copiar; } });
-    todos("[data-nf]", (x) => x.onclick = () => ctx.irCanhoto(x.dataset.nf));
+    const vivo = () => S.cob === K && S.rota === "cobranca";
+    todos("[data-nfpdf]", (x) => x.onclick = () => {
+      const k = x.dataset.nfpdf; if (K.nf[k] && K.nf[k].buscando) return;
+      const [nota, filial] = k.split("|");
+      const p = ctx.danfe({ numnota: Number(nota), filial: filial || null, numtransvenda: Number(x.dataset.trans) || null });   // abre a aba já no clique
+      K.nf[k] = { buscando: true }; ctx.render();
+      p.then(() => { K.nf[k] = null; }, (e) => { K.nf[k] = { erro: String(e.message || e) }; }).then(() => { if (vivo()) ctx.render(); });
+    });
+    todos("[data-canh]", (x) => x.onclick = () => {
+      const nota = x.dataset.canh, c = K.canh[nota]; if (c && c.buscando) return;
+      if (c) { delete K.canh[nota]; return ctx.render(); }           // segundo toque fecha
+      K.canh[nota] = { buscando: true }; ctx.render();
+      ctx.canhoto(nota).then((r) => { K.canh[nota] = { r }; }, (e) => { K.canh[nota] = { erro: String(e.message || e) }; }).then(() => { if (vivo()) ctx.render(); });
+    });
     todos("tr[data-vend]", (x) => x.onclick = () => { porVendedor(x.dataset.vend); mudar({ vend: x.dataset.vend, visao: "clientes" }); });
     const a = q("#cbAntigos"); if (a) a.onclick = (e) => { e.preventDefault(); mudar({ antigos: !F.antigos, faixa: "" }); };
     const m = q("#cbMais"); if (m) m.onclick = () => { F.lim += 60; ctx.render(); };
