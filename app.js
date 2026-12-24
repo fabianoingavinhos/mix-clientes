@@ -1718,15 +1718,69 @@
     if (lido.erro) return render();
     return canPedir(c.itens, forcar, c.vez);
   }
+  // ---- PDF da nota fiscal (DANFE): clique no ícone 🧾 da nota. O agente traz o XML autorizado do Winthor
+  // (tabela nf_xml_pedidos) e o PDF é desenhado aqui no navegador (danfe.js + jsPDF, carregados só quando alguém pede).
+  const LIBS_DANFE = [LIBS_PDF[0], "danfe.js"];
+  const canPdfChave = (n) => n.numtransvenda ? "t" + n.numtransvenda : `n${n.numnota}_${n.filial || ""}`;
+  const canPdfErro = (m) => /does not exist|schema cache|relation/i.test(m) ? "a impressão da nota ainda não foi criada no banco (schema_nf_pdf.sql)."
+    : /row-level security|permission denied|violates/i.test(m) ? "seu usuário não tem a rotina de canhotos liberada." : m;
+  async function canNfXml(n) {
+    // pedido respondido há pouco por mim: reaproveita sem ir ao Winthor de novo
+    let q = sb.from("nf_xml_pedidos").select("id,xml,info").eq("pedido_por", P.id).eq("numnota", n.numnota).eq("status", "ok").not("xml", "is", null);
+    q = n.numtransvenda ? q.eq("numtransvenda", n.numtransvenda) : n.filial ? q.eq("codfilial", String(n.filial)) : q;
+    const { data: ja, error: e0 } = await q.order("id", { ascending: false }).limit(1);
+    if (e0) throw new Error(e0.message);
+    if (ja && ja[0]) return ja[0];
+    const { data: novo, error } = await sb.from("nf_xml_pedidos").insert({ numnota: n.numnota, numtransvenda: n.numtransvenda || null, codfilial: n.filial ? String(n.filial) : null }).select("id").single();
+    if (error) throw new Error(error.message);
+    const t0 = Date.now();
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 2000));
+      const { data: r } = await sb.from("nf_xml_pedidos").select("status,mensagem").eq("id", novo.id).maybeSingle();   // o XML só é baixado quando estiver pronto
+      if (r && r.status === "ok") { const { data: x, error: e2 } = await sb.from("nf_xml_pedidos").select("id,xml,info").eq("id", novo.id).single(); if (e2) throw new Error(e2.message); return x; }
+      if (r && r.status !== "pendente") throw new Error(r.mensagem || "o Winthor não devolveu a nota.");
+      if (Date.now() - t0 > 100000) throw new Error("o agente do Winthor não respondeu. Ele pode estar parado — avise o administrador e tente de novo em alguns minutos.");
+    }
+  }
+  async function canNfPdf(chave, baixar) {
+    const c = S.can, n = c && c.notas[chave];
+    if (!n || (c.pdf[chave] && c.pdf[chave].estado === "buscando")) return;
+    const pintar = () => { if (S.can === c && S.rota === "canhotos") render(); };
+    // a aba é aberta já no clique (depois da espera o navegador bloquearia); o PDF entra nela quando ficar pronto
+    let aba = null;
+    if (!baixar) { try { aba = window.open("", "_blank"); if (aba) aba.document.write(`<title>NF ${n.numnota}</title><p style="font:16px system-ui;padding:24px">Montando o PDF da NF ${n.numnota}…</p>`); } catch (_) { aba = null; } }
+    const ant = c.pdf[chave];
+    c.pdf[chave] = { estado: "buscando", blob: ant && ant.blob, nome: ant && ant.nome }; pintar();
+    try {
+      let { blob, nome } = c.pdf[chave];
+      if (!blob) {
+        const [r] = await Promise.all([canNfXml(n), ...LIBS_DANFE.map(carregarScript)]);
+        const JsPDF = window.jspdf && window.jspdf.jsPDF;
+        if (!JsPDF || !window.MixDanfe) throw new Error("o gerador de PDF não carregou. Tente de novo.");
+        const nf = MixDanfe.ler(r.xml);
+        const doc = MixDanfe.montar(JsPDF, nf, { cancelada: !!(n.cancelada || (r.info && r.info.cancelada)), protocolo: r.info && r.info.protocolo });
+        blob = doc.output("blob"); nome = MixDanfe.nomeArquivo(nf);
+      }
+      c.pdf[chave] = { estado: "pronto", blob, nome };
+      if (aba && !aba.closed) { const url = URL.createObjectURL(blob); aba.location.replace(url); setTimeout(() => URL.revokeObjectURL(url), 10 * 60000); }
+      else { baixarArquivo(blob, nome); toast("PDF da NF baixado: " + nome); }
+    } catch (e) {
+      if (aba && !aba.closed) aba.close();
+      c.pdf[chave] = { estado: "erro", msg: canPdfErro(String(e.message || e)) };
+    }
+    pintar();
+  }
   function telaCanhotos(t) {
     if (!PERM("canhotos")) { t.innerHTML = `<div class="vazio">Esta rotina não está liberada para o seu usuário. Peça ao administrador (Administração › Usuários › Rotinas liberadas).</div>`; return; }
-    if (!S.can) { S.can = { nf: "", itens: [], erro: null, recentes: [], vez: 0 }; canRecentes(); }
+    if (!S.can) { S.can = { nf: "", itens: [], erro: null, recentes: [], vez: 0, pdf: {}, notas: {} }; canRecentes(); }
     const c = S.can, varias = c.itens.length > 1, buscando = c.itens.some((x) => !x.pronto);
-    const nota = (n) => `<div class="it"><div class="st ${n.cancelada ? "bad" : ""}">🧾</div><div class="bd">
+    const nota = (n) => { const pk = canPdfChave(n), pe = c.pdf[pk]; return `<div class="it"><div class="st ${n.cancelada ? "bad" : ""}" data-nfpdf="${esc(pk)}" role="button" tabindex="0" title="Abrir o DANFE (PDF da nota fiscal) para imprimir" style="cursor:pointer;box-shadow:0 0 0 1.5px var(--brand)">${pe && pe.estado === "buscando" ? `<span class="spinner dark"></span>` : "🧾"}</div><div class="bd">
         <div class="t">NF ${n.numnota}${n.valor != null ? " · " + fmtBRL.format(n.valor) : ""}${n.cancelada ? ` <span class="badge bad">cancelada no Winthor</span>` : ""}</div>
         <div class="d">${esc(n.cliente || "Cliente " + (n.codcli ?? ""))}${n.codcli ? " (" + n.codcli + ")" : ""}${n.fantasia && n.fantasia !== n.cliente ? " · " + esc(n.fantasia) : ""}</div>
         <div class="d">${[n.emissao ? "saída " + canD(n.emissao) : "", n.numped ? "pedido " + n.numped : "", n.carga ? "carga " + esc(n.carga) : "", n.filial ? "filial " + esc(n.filial) : "", n.vendedor ? esc(n.vendedor) : ""].filter(Boolean).join(" · ")}</div>
-      </div></div>`;
+        ${pe && pe.estado === "buscando" ? `<div class="d">Buscando a nota fiscal no Winthor para montar o PDF…</div>` : pe && pe.estado === "erro" ? `<div class="d" style="color:var(--bad)">PDF da NF: ${esc(pe.msg)}</div>`
+          : pe && pe.estado === "pronto" ? `<div class="acts"><span class="chip" data-nfpdf="${esc(pk)}">🖨 Abrir DANFE de novo</span><span class="chip" data-nfpdf="${esc(pk)}" data-baixar="1">⬇ Baixar PDF</span></div>` : ""}
+      </div></div>`; };
     const entrega = (e, nf) => { const s = CAN_ST[e.status] || CAN_ST.pendente; return `<div class="it"><div class="st ${s[0]}">${s[1]}</div><div class="bd">
         <div class="t">${s[2]}${e.entregue_em ? " em " + canDh(e.entregue_em) : ""}</div>
         <div class="d">${[e.carga ? "carga " + esc(e.carga) : "", e.pedido ? "pedido " + esc(e.pedido) : "", e.saida_em ? "saiu " + canDh(e.saida_em) : "", e.cidade ? esc(e.cidade) : ""].filter(Boolean).join(" · ")}</div>
@@ -1774,6 +1828,8 @@
     inp.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); if (!buscando) canBuscar(inp.value, false); } };
     t.querySelectorAll("[data-denovo]").forEach((x) => x.onclick = (e) => { e.preventDefault(); const it = c.itens.find((i) => i.nf === x.dataset.denovo); if (it) canPedir([it], true, c.vez); });
     t.querySelectorAll("[data-ir]").forEach((x) => x.onclick = () => t.querySelector(`section[data-nf="${x.dataset.ir}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" }));
+    c.itens.forEach((it) => ((it.consulta && it.consulta.resultado && it.consulta.resultado.notas) || []).forEach((n) => { c.notas[canPdfChave(n)] = n; }));
+    t.querySelectorAll("[data-nfpdf]").forEach((x) => { x.onclick = () => canNfPdf(x.dataset.nfpdf, !!x.dataset.baixar); x.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); x.onclick(); } }; });
     t.querySelectorAll("[data-copiar]").forEach((x) => x.onclick = async () => { try { await navigator.clipboard.writeText(x.dataset.copiar); toast("Link do canhoto copiado."); } catch (_) { toast("Não consegui copiar; abra o canhoto e copie o endereço.", "err"); } });
     t.querySelectorAll("[data-rec]").forEach((x) => x.onclick = async () => {
       const { data } = await sb.from("canhoto_consultas").select("*").eq("id", +x.dataset.rec).maybeSingle();
