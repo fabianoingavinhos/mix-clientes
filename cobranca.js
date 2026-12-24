@@ -122,7 +122,11 @@
 
   function tela(t, ctx) {
     const { S, P, esc, brl } = ctx;
-    const K = S.cob = S.cob || { F: Object.assign(filtrosPadrao(), { vend: P.role !== "vendedor" && S.sel ? String(S.sel) : "" }) };
+    const K = S.cob = S.cob || { F: filtrosPadrao() };
+    // O vendedor escolhido no topo da página (faixa vinho) vale aqui também, e o filtro Vendedor desta tela muda o do topo
+    const selTopo = P.role !== "vendedor" ? String(S.sel || "") : "";
+    if (P.role !== "vendedor" && K.selVisto !== selTopo) { K.selVisto = selTopo; Object.assign(K.F, { vend: selTopo, lim: 60, aberto: null }, selTopo ? { sup: "", visao: K.F.visao === "vendedores" ? "clientes" : K.F.visao } : {}); }
+    const porVendedor = (v) => { if (ctx.definirVendedor) ctx.definirVendedor(String(v || "")); K.selVisto = P.role !== "vendedor" ? String(S.sel || "") : ""; };
     carregar(ctx);
     if (K.erro) {
       const msg = K.erro === "tabela" ? "A tela de cobrança ainda não foi criada no banco (schema_cobranca.sql)."
@@ -226,7 +230,7 @@
     // ---- cliques
     const mudar = (campos) => { Object.assign(F, { lim: 60, aberto: null }, campos); ctx.render(); };
     const q = (s) => t.querySelector(s), todos = (s, f) => t.querySelectorAll(s).forEach(f);
-    [["#cbSup", (v) => mudar({ sup: v, vend: "" })], ["#cbVend", (v) => mudar({ vend: v })], ["#cbCob", (v) => mudar({ cob: v })], ["#cbFil", (v) => mudar({ filial: v })], ["#cbMin", (v) => mudar({ min: +v })]]
+    [["#cbSup", (v) => { porVendedor(""); mudar({ sup: v, vend: "" }); }], ["#cbVend", (v) => { porVendedor(v); mudar({ vend: v }); }], ["#cbCob", (v) => mudar({ cob: v })], ["#cbFil", (v) => mudar({ filial: v })], ["#cbMin", (v) => mudar({ min: +v })]]
       .forEach(([s, f]) => { const e = q(s); if (e) e.onchange = () => f(e.value); });
     const b = q("#cbBusca"); let espera = null;
     b.oninput = () => { clearTimeout(espera); espera = setTimeout(() => { const pos = b.selectionStart; F.busca = b.value; F.lim = 60; ctx.render(); const n = t.querySelector("#cbBusca"); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (_) {} } }, 350); };
@@ -241,7 +245,7 @@
     todos("[data-loja]", (x) => x.onclick = () => ctx.abrirLoja(Number(x.dataset.loja)));
     todos("[data-copiar]", (x) => x.onclick = async () => { try { await navigator.clipboard.writeText(x.dataset.copiar); x.textContent = "✔ Copiado"; } catch (_) { x.textContent = x.dataset.copiar; } });
     todos("[data-nf]", (x) => x.onclick = () => ctx.irCanhoto(x.dataset.nf));
-    todos("tr[data-vend]", (x) => x.onclick = () => mudar({ vend: x.dataset.vend, visao: "clientes" }));
+    todos("tr[data-vend]", (x) => x.onclick = () => { porVendedor(x.dataset.vend); mudar({ vend: x.dataset.vend, visao: "clientes" }); });
     const a = q("#cbAntigos"); if (a) a.onclick = (e) => { e.preventDefault(); mudar({ antigos: !F.antigos, faixa: "" }); };
     const m = q("#cbMais"); if (m) m.onclick = () => { F.lim += 60; ctx.render(); };
     q("#cbCsv").onclick = () => {

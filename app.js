@@ -1853,6 +1853,7 @@
       return;
     }
     MixCobranca.tela(t, { sb, S, P, PERM, D, tudo, esc, brl, hoje, render, abrirContato, abrirLoja,
+      definirVendedor: (v) => { if (!SUP || String(S.sel || "") === String(v || "")) return; S.sel = String(v || ""); LS.set("mc.sel", S.sel); casco(); },
       irCanhoto: (nf) => { location.hash = "#canhotos"; setTimeout(() => { if (S.can) canBuscar(String(nf), false); }, 150); } });
   }
 
