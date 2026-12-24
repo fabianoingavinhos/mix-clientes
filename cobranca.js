@@ -120,6 +120,59 @@
     a.download = nome; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
   }
 
+  // ---------------------------------------------------------------- Excel (.xlsx) com o que está no filtro
+  // Quatro abas: Resumo (indicadores, régua e filtros usados), Clientes, Títulos e Vendedores.
+  // A biblioteca (a mesma da Administração) só é baixada quando alguém pede o Excel.
+  const LIB_XLSX = "https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js";
+  let carregandoXlsx = null;
+  const carregarXlsx = () => global.XLSX ? Promise.resolve(global.XLSX) : (carregandoXlsx = carregandoXlsx || new Promise((ok, falha) => {
+    const e = document.createElement("script"); e.src = LIB_XLSX; e.onload = () => ok(global.XLSX);
+    e.onerror = () => { carregandoXlsx = null; e.remove(); falha(new Error("Não consegui carregar o gerador de Excel.")); };
+    document.head.appendChild(e);
+  }));
+  const r2 = (v) => Math.round((+v || 0) * 100) / 100;
+  const dataXls = (iso) => { const s = String(iso || "").slice(0, 10); return /^\d{4}-\d\d-\d\d$/.test(s) ? new Date(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10), 12) : ""; };
+  // linhas = matriz (primeira linha = cabeçalho); fmt = { índice da coluna: formato do Excel }
+  function aba(XLSX, linhas, larguras, fmt, comFiltro) {
+    const ws = XLSX.utils.aoa_to_sheet(linhas, { cellDates: true });
+    ws["!cols"] = larguras.map((w) => ({ wch: w }));
+    const ref = XLSX.utils.decode_range(ws["!ref"] || "A1");
+    for (const [c, z] of Object.entries(fmt || {})) for (let l = 1; l <= ref.e.r; l++) { const cel = ws[XLSX.utils.encode_cell({ r: l, c: +c })]; if (cel && (cel.t === "n" || cel.t === "d")) cel.z = z; }
+    if (comFiltro && linhas.length > 1) ws["!autofilter"] = { ref: ws["!ref"] };
+    return ws;
+  }
+  function montarExcel(XLSX, R, F, info) {
+    const I = R.ind, O = R.opcoes, nome = (lista, cod) => (lista.find(([c]) => String(c) === String(cod)) || [0, cod])[1];
+    const BRL = '#,##0.00', PCT = '0.0%', DT = 'dd/mm/yyyy', wb = XLSX.utils.book_new();
+    const filtros = [["Supervisor", F.sup ? nome(O.sups, F.sup) : "Todos"], ["Vendedor", F.vend ? nome(O.vends, F.vend) : "Todos"], ["Cobrança", F.cob ? nome(O.cobs, F.cob) : "Todas"], ["Filial", F.filial || "Todas"],
+      ["Situação", (SITUACOES.find((x) => x[0] === F.sit) || [0, ""])[1]], ["Alerta", F.alerta ? (ALERTAS.find((x) => x[0] === F.alerta) || [0, ""])[1].replace(/^\S+\s/, "") : "—"], ["Faixa de atraso", F.faixa ? FAIXAS.find((f) => f[0] === F.faixa)[1] : "Todas"],
+      ["Valor mínimo por cliente", +F.min || 0], ["Busca", F.busca || "—"], ["Vencidos há mais de 1 ano", F.antigos ? "incluídos" : "fora da conta"]];
+    const resumo = [["Cobrança e inadimplência", ""], ["Base do Winthor atualizada em", info.atualizado], ["Planilha gerada em", info.gerado], [],
+      ["INDICADORES (do escopo: supervisor, vendedor, cobrança e filial)", ""],
+      ["Em aberto (R$)", r2(I.aberto)], ["Títulos em aberto", I.abertoQtd], ["Clientes com título em aberto", I.abertoCli],
+      ["Vencido (R$)", r2(I.vencido)], ["% vencido sobre o em aberto", I.pVencido == null ? "" : Math.round(I.pVencido * 1000) / 10], ["Clientes em atraso", I.vencidoCli],
+      ["Vencido há mais de 30 dias (R$)", r2(I.venc30)], ["Vencido há mais de 90 dias (R$)", r2(I.venc90)],
+      [`Entraram em atraso nos últimos ${NOVOS_DIAS} dias (R$)`, r2(I.novos)], ["Vencem hoje (R$)", r2(I.hoje)], ["Vencem nos próximos 7 dias (R$)", r2(I.sem7)],
+      ["Recebido em 30 dias (R$)", I.temMov ? r2(I.rec30) : ""], ["Pagos em dia nos últimos 90 dias (%)", I.temMov && I.pontualidade != null ? Math.round(I.pontualidade * 1000) / 10 : ""],
+      ["Atraso médio de quem pagou (dias)", I.temMov && I.atrasoMedio != null ? Math.round(I.atrasoMedio * 10) / 10 : ""], ["Prazo médio de recebimento (dias)", I.temMov && I.pmr != null ? Math.round(I.pmr * 10) / 10 : ""],
+      ["10 maiores devedores sobre o vencido (%)", I.top10 == null ? "" : Math.round(I.top10 * 1000) / 10], ["Clientes bloqueados com saldo", I.bloqueados], ["Clientes acima do limite de crédito", I.acimaLimite], [],
+      ["RÉGUA DE ATRASO", "Valor (R$)", "% do em aberto", "Títulos", "Clientes"], ...R.aging.map((a) => [a.rot, r2(a.valor), Math.round(a.p * 1000) / 10, a.qtd, a.clientes]), [],
+      ["FILTROS DA LISTA (abas Clientes e Títulos)", ""], ...filtros, ["Total no filtro (R$)", r2(R.listaValor)], ["Títulos no filtro", R.listaQtd], ["Clientes no filtro", R.clientes.length]];
+    const wsR = XLSX.utils.aoa_to_sheet(resumo); wsR["!cols"] = [{ wch: 46 }, { wch: 22 }, { wch: 16 }, { wch: 10 }, { wch: 10 }];
+    resumo.forEach((l, i) => { const cel = wsR[XLSX.utils.encode_cell({ r: i, c: 1 })]; if (cel && cel.t === "n" && /R\$/.test(String(l[0]) + (i > 24 ? "R$" : ""))) cel.z = BRL; });
+    XLSX.utils.book_append_sheet(wb, wsR, "Resumo");
+    XLSX.utils.book_append_sheet(wb, aba(XLSX, [["Código", "Cliente", "Fantasia", "Cidade", "Telefone", "Telefone 2", "E-mail", "Vendedor", "Títulos no filtro", "Valor no filtro", "Maior atraso (dias)", "Vencido total", "Em aberto total", "Limite de crédito", "Bloqueado", "Acima do limite"],
+      ...R.clientes.map((c) => [c.codcli, c.nome, c.fantasia || "", c.cidade || "", c.telefone || "", c.telefone2 || "", c.email || "", c.vendedor || "", c.qtd, r2(c.valor), Math.max(0, c.dias), r2(c.vencido), r2(c.aberto), r2(c.limite), c.bloqueado ? "sim" : "não", c.limite > 0 && c.aberto > c.limite ? "sim" : "não"])],
+      [9, 40, 28, 20, 16, 16, 34, 26, 10, 15, 12, 15, 15, 15, 10, 12], { 9: BRL, 11: BRL, 12: BRL, 13: BRL }, true), "Clientes");
+    XLSX.utils.book_append_sheet(wb, aba(XLSX, [["Código", "Cliente", "Fantasia", "Cidade", "Telefone", "E-mail", "Vendedor", "Supervisor", "NF / duplicata", "Parcela", "Emissão", "Vencimento", "Dias de atraso", "Faixa", "Valor", "Cobrança", "Filial", "Bloqueado"],
+      ...R.lista.map((x) => [x.codcli, x.cliente || "", x.fantasia || "", x.cidade || "", x.telefone || "", x.email || "", x.vendedor || "", x.supervisor || "", /^\d{1,15}$/.test(String(x.duplic || "")) ? Number(x.duplic) : (x.duplic || ""), x.prest || "", dataXls(x.emissao), dataXls(x.vencimento), x.dias, (FAIXAS.find((f) => f[0] === faixaDe(x.dias)) || [0, ""])[1], r2(x.valor), x.cobranca || x.codcob || "", x.filial || "", x.bloqueado ? "sim" : "não"])],
+      [9, 40, 28, 20, 16, 34, 26, 22, 14, 8, 12, 12, 10, 16, 15, 28, 7, 10], { 10: DT, 11: DT, 14: BRL }, true), "Títulos");
+    XLSX.utils.book_append_sheet(wb, aba(XLSX, [["Vendedor", "Supervisor", "Em aberto", "Vencido", "% vencido", "Vencido há mais de 30 dias", "Clientes em atraso", "Mais antigo (dias)"],
+      ...R.vendedores.map((v) => [v.nome, v.supervisor || "", r2(v.aberto), r2(v.vencido), v.aberto ? v.vencido / v.aberto : 0, r2(v.venc30), v.clientes, v.maxDias])],
+      [32, 24, 15, 15, 11, 18, 12, 12], { 2: BRL, 3: BRL, 4: PCT, 5: BRL }, true), "Vendedores");
+    return wb;
+  }
+
   function tela(t, ctx) {
     const { S, P, esc, brl } = ctx;
     const K = S.cob = S.cob || { F: filtrosPadrao() };
@@ -240,7 +293,7 @@
       <div class="chips wrap">${ALERTAS.map(([v, l]) => `<span class="chip ${F.alerta === v ? "on" : ""}" data-alerta="${v}">${l}</span>`).join("")}${F.faixa ? `<span class="chip on" data-faixa="${F.faixa}">✕ ${FAIXAS.find((f) => f[0] === F.faixa)[1]}</span>` : ""}</div>
       <div class="chips wrap"><span class="muted" style="font-size:12.5px;align-self:center">Ver por:</span>${[["clientes", "Clientes"], ["titulos", "Títulos"], ...(P.role !== "vendedor" ? [["vendedores", "Vendedores"]] : [])].map(([v, l]) => `<span class="chip ${F.visao === v ? "on" : ""}" data-visao="${v}">${l}</span>`).join("")}
         ${F.visao !== "vendedores" ? `<span class="muted" style="font-size:12.5px;align-self:center;margin-left:8px">Ordenar:</span>${ORDENS.filter(([v]) => F.visao === "clientes" || v !== "qtd").map(([v, l]) => `<span class="chip ${F.ordem === v ? "on" : ""}" data-ordem="${v}">${l}</span>`).join("")}` : ""}
-        <span class="chip" id="cbCsv" style="margin-left:auto">⬇ Baixar planilha</span></div>
+        <span class="chip" id="cbXls" style="margin-left:auto;border-color:var(--brand);color:var(--brand);font-weight:650" title="Excel com 4 abas: resumo, clientes, títulos e vendedores, do que está no filtro">⬇ Baixar Excel</span><span class="chip" id="cbCsv" title="Arquivo simples (.csv) só com os títulos do filtro">CSV</span></div>
       ${F.visao !== "vendedores" ? `<p class="muted" style="font-size:12.5px;margin:2px 2px 8px">No filtro: <b>${brl(R.listaValor)}</b> em ${int(R.listaQtd)} título(s) de ${int(R.clientes.length)} cliente(s).</p>` : ""}
       ${corpo}
       ${F.visao !== "vendedores" && total > mostrados ? `<div style="text-align:center;margin:10px 0"><button class="btn sm" id="cbMais">Mostrar mais (${int(total - mostrados)} restantes)</button></div>` : ""}
@@ -280,6 +333,19 @@
     todos("tr[data-vend]", (x) => x.onclick = () => { porVendedor(x.dataset.vend); mudar({ vend: x.dataset.vend, visao: "clientes" }); });
     const a = q("#cbAntigos"); if (a) a.onclick = (e) => { e.preventDefault(); mudar({ antigos: !F.antigos, faixa: "" }); };
     const m = q("#cbMais"); if (m) m.onclick = () => { F.lim += 60; ctx.render(); };
+    q("#cbXls").onclick = async () => {
+      const bt = q("#cbXls"); if (K.gerandoXls) return; K.gerandoXls = true; bt.textContent = "Preparando o Excel…";
+      try {
+        const XLSX = await carregarXlsx();
+        const wb = montarExcel(XLSX, R, F, { atualizado: quando, gerado: new Date().toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) });
+        const bytes = XLSX.write(wb, { bookType: "xlsx", type: "array", compression: true });
+        const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([bytes], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }));
+        a.download = `Cobranca ${ctx.hoje()}${F.vend ? " - " + String((O.vends.find(([c]) => String(c) === String(F.vend)) || [0, "vendedor " + F.vend])[1]).replace(/[\\/:*?"<>|]+/g, " ").trim().slice(0, 40) : ""}.xlsx`;
+        document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+        if (bt.isConnected) bt.textContent = "✔ Excel baixado";
+      } catch (e) { if (bt.isConnected) bt.textContent = "Não consegui gerar o Excel — use o CSV"; }
+      K.gerandoXls = false;
+    };
     q("#cbCsv").onclick = () => {
       if (F.visao === "vendedores") return baixarCsv(`Cobranca por vendedor ${ctx.hoje()}.csv`, [["Vendedor", "Supervisor", "Em aberto", "Vencido", "% vencido", "Vencido +30 dias", "Clientes em atraso", "Mais antigo (dias)"],
         ...R.vendedores.map((v) => [v.nome, v.supervisor, nCsv(v.aberto), nCsv(v.vencido), nCsv(v.p * 100), nCsv(v.venc30), v.clientes, v.maxDias])]);
@@ -289,7 +355,7 @@
   }
   const nCsv = (v) => String(Math.round((+v || 0) * 100) / 100).replace(".", ",");
 
-  const api = { tela, calcular, faixaDe, filtrosPadrao };
+  const api = { tela, calcular, faixaDe, filtrosPadrao, montarExcel };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else global.MixCobranca = api;
 })(typeof window !== "undefined" ? window : globalThis);
