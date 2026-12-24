@@ -55,8 +55,9 @@
   // Perfil Financeiro (cobrança): não tem carteira; vê só as rotinas marcadas em Administração > Usuários.
   const FIN = P.role === "financeiro";
   const PERM = (r) => P.role === "admin" || (Array.isArray(P.permissoes) && P.permissoes.includes(r));
-  const FIN_INI = PERM("canhotos") || !PERM("monitor_entregas") ? "canhotos" : "motoristas";
-  const rotaOk = (r) => { r = r || (FIN ? FIN_INI : "inicio"); return FIN && !["canhotos", "motoristas", "mais", "avisos"].includes(r) ? FIN_INI : r; };
+  const FIN_INI = PERM("canhotos") ? "canhotos" : PERM("cobranca") ? "cobranca" : PERM("monitor_entregas") ? "motoristas" : "canhotos";
+  const COB = !FIN || PERM("cobranca");   // tela Cobrança: todos os perfis de venda (cada um na sua carteira) e o Financeiro com a rotina marcada
+  const rotaOk = (r) => { r = r || (FIN ? FIN_INI : "inicio"); return FIN && !["canhotos", "motoristas", "cobranca", "mais", "avisos"].includes(r) ? FIN_INI : r; };
 
   // ------------------------------------------------------------------ estado
   const S = {
@@ -280,7 +281,8 @@
     const link = (href, i, n, cls = "", extra = "") => `<a href="${href}" class="${cls}" ${extra}><span class="i">${i}</span><span>${n}</span></a>`;
     const nl = pendencias();
     const canhotos = (PERM("canhotos") ? link("#canhotos", "📄", "Canhotos de entrega", on("canhotos")) : "")
-      + (PERM("monitor_entregas") ? link("#motoristas", "🚛", "Monitor de entregas", on("motoristas")) : "");
+      + (PERM("monitor_entregas") ? link("#motoristas", "🚛", "Monitor de entregas", on("motoristas")) : "")
+      + (COB ? link("#cobranca", "💳", "Cobrança e inadimplência", on("cobranca")) : "");
     if (FIN) return `<aside class="side">
       <div class="side-top"><div class="mark">M</div><div><b>${esc(Mix.cfg.EMPRESA || "Mix Clientes")}</b><small>Financeiro</small></div></div>
       <div class="grp">Financeiro</div>
@@ -329,7 +331,7 @@
         ${faixaDados()}
       </header>
       <main class="ap-main" id="tela"></main>
-      <nav class="navb">${(FIN ? [...(PERM("canhotos") ? [["canhotos", "📄", "Canhotos"]] : []), ...(PERM("monitor_entregas") ? [["motoristas", "🚛", "Entregas"]] : []), ["mais", "☰", "Mais"]] : ROTAS).map(([id, i, n]) => `<a href="#${id}" data-r="${id}" class="${S.rota === id || (id === "mais" && (["desempenho", "comparativo", "fila", "oportunidades", "equipe", "avisos", ...(FIN ? [] : ["canhotos", "motoristas"])].includes(S.rota) || PG)) ? "on" : ""}"><span class="i">${i}</span>${n}${id === "entregas" && contEntregasProblema() ? `<span class="n">${contEntregasProblema()}</span>` : ""}</a>`).join("")}</nav>`;
+      <nav class="navb">${(FIN ? [...(PERM("canhotos") ? [["canhotos", "📄", "Canhotos"]] : []), ...(PERM("monitor_entregas") ? [["motoristas", "🚛", "Entregas"]] : []), ...(PERM("cobranca") ? [["cobranca", "💳", "Cobrança"]] : []), ["mais", "☰", "Mais"]] : ROTAS).map(([id, i, n]) => `<a href="#${id}" data-r="${id}" class="${S.rota === id || (id === "mais" && (["desempenho", "comparativo", "fila", "oportunidades", "equipe", "avisos", ...(FIN ? [] : ["canhotos", "motoristas", "cobranca"])].includes(S.rota) || PG)) ? "on" : ""}"><span class="i">${i}</span>${n}${id === "entregas" && contEntregasProblema() ? `<span class="n">${contEntregasProblema()}</span>` : ""}</a>`).join("")}</nav>`;
     el("btAvisos").onclick = () => ir("avisos");
     el("sSair").onclick = (e) => { e.preventDefault(); try { localStorage.removeItem("mc2.perfil"); } catch (_) {} D.apagarTudo().then(() => Mix.logout(), () => Mix.logout()); };
     el("sSenha").onclick = (e) => { e.preventDefault(); Mix.trocarSenha(); };
@@ -372,7 +374,7 @@
     const t = el("tela"); if (!t) return;
     if (S.erroCarga) { t.innerHTML = `<div class="msg err">${esc(S.erroCarga)}</div>`; return; }
     if (S.rota.startsWith("pg/")) return telaPagina(t, S.rota.slice(3));
-    const f = { inicio: telaInicio, roteiro: telaRoteiro, promotor: telaPromotor, entregas: telaEntregas, mais: telaMais, desempenho: telaDesempenho, comparativo: telaComparativo, fila: telaFila, canhotos: telaCanhotos, motoristas: telaMotoristas, historico: telaHistorico, oportunidades: telaOportunidades, equipe: telaEquipe, avisos: telaAvisos }[S.rota] || (FIN ? (FIN_INI === "motoristas" ? telaMotoristas : telaCanhotos) : telaInicio);
+    const f = { inicio: telaInicio, roteiro: telaRoteiro, promotor: telaPromotor, entregas: telaEntregas, mais: telaMais, desempenho: telaDesempenho, comparativo: telaComparativo, fila: telaFila, canhotos: telaCanhotos, motoristas: telaMotoristas, cobranca: telaCobranca, historico: telaHistorico, oportunidades: telaOportunidades, equipe: telaEquipe, avisos: telaAvisos }[S.rota] || (FIN ? (FIN_INI === "motoristas" ? telaMotoristas : FIN_INI === "cobranca" ? telaCobranca : telaCanhotos) : telaInicio);
     f(t);
   }
 
@@ -545,6 +547,7 @@
       t.innerHTML = `<div class="lst">
         ${PERM("canhotos") ? `<div class="it" data-go="canhotos"><div class="st">📄</div><div class="bd"><div class="t">Canhotos de entrega</div><div class="d">Foto do canhoto pelo número da nota fiscal</div></div><div class="rt">›</div></div>` : ""}
         ${PERM("monitor_entregas") ? `<div class="it" data-go="motoristas"><div class="st">🚛</div><div class="bd"><div class="t">Monitor de entregas</div><div class="d">Desempenho dos motoristas: entregas por dia e por mês, ritmo e canhotos</div></div><div class="rt">›</div></div>` : ""}
+        ${PERM("cobranca") ? `<div class="it" data-go="cobranca"><div class="st">💳</div><div class="bd"><div class="t">Cobrança e inadimplência</div><div class="d">Títulos vencidos e a vencer, régua de atraso e alertas</div></div><div class="rt">›</div></div>` : ""}
         <div class="it" id="mSenha"><div class="st">🔑</div><div class="bd"><div class="t">Trocar minha senha</div></div></div>
         <div class="it" id="mSair"><div class="st">↩</div><div class="bd"><div class="t">Sair</div></div></div>
       </div>`;
@@ -557,7 +560,7 @@
       ${[["desempenho", "📊", "Desempenho", "Visitas presenciais × não visitadas, positivação"], ["historico", "🗓️", "Histórico mês a mês", "Valor, mix e compras de cada cliente, mês a mês, contra o ano anterior"], ["comparativo", "📈", "Comparativo do mês", "Venda do mês x mesmo mês do ano passado, por cliente"], ["fila", "📞", "Clientes para contatar", "Lembretes, clientes em risco e quem ainda não comprou no mês"], ["oportunidades", "💡", "Oportunidades e estoque", "Recompra atrasada e estoque baixo nas lojas"],
          ...(SUP ? [["equipe", "👥", "Equipe", "Ranking de metas, visitas e positivação"]] : []),
          ...(PERM("canhotos") ? [["canhotos", "📄", "Canhotos de entrega", "Foto do canhoto pelo número da nota fiscal"]] : []),
-         ...(PERM("monitor_entregas") ? [["motoristas", "🚛", "Monitor de entregas", "Desempenho dos motoristas: entregas por dia e por mês, ritmo e canhotos"]] : []), ["avisos", "🔔", "Avisos", "Resumos e atualizações recebidas"]]
+         ...(PERM("monitor_entregas") ? [["motoristas", "🚛", "Monitor de entregas", "Desempenho dos motoristas: entregas por dia e por mês, ritmo e canhotos"]] : []), ["cobranca", "💳", "Cobrança e inadimplência", "Títulos vencidos e a vencer, régua de atraso e alertas"], ["avisos", "🔔", "Avisos", "Resumos e atualizações recebidas"]]
         .map(([r, i, n, d]) => `<div class="it" data-go="${r}"><div class="st">${i}</div><div class="bd"><div class="t">${n}</div><div class="d">${d}</div></div><div class="rt">›</div></div>`).join("")}
       <div class="ap-h" style="margin:14px 12px 6px">Consultas e relatórios</div>
       ${PAGINAS.map(([pg, i, n, d]) => `<a class="it" href="#pg/${pg}"><div class="st">${i}</div><div class="bd"><div class="t">${n}</div><div class="d">${d}</div></div><div class="rt">›</div></a>`).join("")}
@@ -1840,6 +1843,19 @@
     if (!c.itens.length && !c.erro && window.matchMedia("(min-width: 900px)").matches) inp.focus();
   }
 
+  // ------------------------------------------------------------------ COBRANÇA E INADIMPLÊNCIA
+  // A tela inteira fica em cobranca.js (carregado só quando alguém abre); aqui só as ferramentas que ela usa.
+  function telaCobranca(t) {
+    if (!COB) { t.innerHTML = `<div class="vazio">Esta rotina não está liberada para o seu usuário. Peça ao administrador (Administração › Usuários › Rotinas liberadas).</div>`; return; }
+    if (!window.MixCobranca) {
+      t.innerHTML = `<div class="vazio">Carregando a cobrança…</div>`;
+      carregarScript("cobranca.js").then(() => { if (S.rota === "cobranca") render(); }, (e) => { if (S.rota === "cobranca") t.innerHTML = `<div class="msg err">Não consegui abrir a tela de cobrança. Verifique a internet e tente de novo.</div>`; });
+      return;
+    }
+    MixCobranca.tela(t, { sb, S, P, PERM, D, tudo, esc, brl, hoje, render, abrirContato, abrirLoja,
+      irCanhoto: (nf) => { location.hash = "#canhotos"; setTimeout(() => { if (S.can) canBuscar(String(nf), false); }, 150); } });
+  }
+
   // ------------------------------------------------------------------ AVISOS
   // Cartão do Telegram: quem ainda não conectou vê o botão; o código do link vale 1 dia e é gerado uma vez por sessão
   async function prepararTelegram() {
@@ -1920,7 +1936,7 @@
 
   function telaAvisos(t) {
     prepararTelegram();
-    t.innerHTML = `${blocoTelegram()}${blocoLembretes()}${lembretes().length ? `<div class="ap-h">🔔 Avisos</div>` : ""}<div class="lst">${S.notifs.map((n) => `<div class="it" data-n="${n.id}"><div class="st ${n.lida_em ? "" : "warn"}">${{ entrega: "🚚", promotor: "📸", estoque: "⚠️", resumo: "📋", meta: "🎯", agenda: "🗓️", risco: "🚨", fechamento: "🏁", relatorio: "📊" }[n.tipo] || "🔔"}</div>
+    t.innerHTML = `${blocoTelegram()}${blocoLembretes()}${lembretes().length ? `<div class="ap-h">🔔 Avisos</div>` : ""}<div class="lst">${S.notifs.map((n) => `<div class="it" data-n="${n.id}"><div class="st ${n.lida_em ? "" : "warn"}">${{ entrega: "🚚", cobranca: "💳", promotor: "📸", estoque: "⚠️", resumo: "📋", meta: "🎯", agenda: "🗓️", risco: "🚨", fechamento: "🏁", relatorio: "📊" }[n.tipo] || "🔔"}</div>
       <div class="bd"><div class="t">${esc(n.titulo)}</div><div class="d">${esc((n.corpo || "").split("\n")[0])}</div></div><div class="rt">${new Date(n.criado_em).toLocaleDateString("pt-BR").slice(0, 5)}<br>${hm(n.criado_em)}</div></div>`).join("") || `<div class="vazio">Nenhum aviso ainda.</div>`}</div>
       ${S.notifs.some((n) => !n.lida_em) ? `<p style="text-align:center"><button class="btn ghost sm" id="lerTodos">Marcar todos como lidos</button></p>` : ""}`;
     ligarCliques(t); ligarAcompanhamento(t);

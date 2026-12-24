@@ -54,7 +54,7 @@
   //  USUÁRIOS
   // =====================================================================
   // Rotinas que o administrador libera por usuário (profiles.permissoes). O administrador já enxerga todas.
-  const ROTINAS_USUARIO = [["canhotos", "Canhotos de entrega (consulta por NF)"], ["monitor_entregas", "Monitor de entregas (desempenho dos motoristas)"]];
+  const ROTINAS_USUARIO = [["canhotos", "Canhotos de entrega (consulta por NF)"], ["monitor_entregas", "Monitor de entregas (desempenho dos motoristas)"], ["cobranca", "Cobrança e inadimplência (todos os clientes; sem marcar, cada um vê só a sua carteira)"]];
   const ROLES = ["vendedor", "supervisor", "financeiro", "admin"];
   const rotinasMarcadas = (raiz) => [...raiz.querySelectorAll("[data-rotina]")].filter((c) => c.checked).map((c) => c.dataset.rotina);
   const caixasRotinas = (marcadas) => ROTINAS_USUARIO.map(([id, nome]) => `<label style="display:inline-flex;align-items:center;gap:6px;margin-right:14px;font-weight:400"><input type="checkbox" data-rotina="${id}" ${marcadas.includes(id) ? "checked" : ""}> ${esc(nome)}</label>`).join("");
