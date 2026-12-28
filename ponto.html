@@ -782,14 +782,17 @@
       if (!linhas.length) throw new Error("A planilha está vazia.");
       const col = (obj, nomes) => { for (const k of Object.keys(obj)) if (nomes.includes(chave(k))) return String(obj[k] == null ? "" : obj[k]).trim(); return ""; };
       const ativos = S.func.filter((f) => f.ativo && f.matricula);
-      const porMat = new Map(ativos.map((f) => [semZeros(f.matricula), f])), porNome = new Map();
+      // Há matrículas que só diferem pelos zeros à esquerda ("258" e "000258" são pessoas diferentes): primeiro a matrícula
+      // exata, depois o nome; a matrícula sem zeros só vale quando não há duas pessoas com o mesmo número.
+      const porExata = new Map(ativos.map((f) => [String(f.matricula).trim(), f])), porMat = new Map(), porNome = new Map();
+      for (const f of ativos) { const k = semZeros(f.matricula); porMat.set(k, porMat.has(k) ? null : f); }
       for (const f of ativos) { const k = semAcento(f.nome); porNome.set(k, porNome.has(k) ? null : f); } // nome repetido não serve para identificar
       const jaTem = new Map(S.enderecos.map((e) => [e.matricula, e]));
       const gravar = new Map(), semPar = [], semEndereco = [];
       for (const r of linhas) {
         const mat = col(r, ["matricula", "mat", "codigo", "cod"]), nome = col(r, ["nome", "funcionario", "colaborador", "nomecompleto"]);
         if (!mat && !nome) continue;
-        const f = (mat && porMat.get(semZeros(mat))) || (nome && porNome.get(semAcento(nome))) || null;
+        const f = (mat && porExata.get(mat)) || (nome && porNome.get(semAcento(nome))) || (mat && porMat.get(semZeros(mat))) || null;
         if (!f) { semPar.push(nome || mat); continue; }
         const rua = col(r, ["endereco", "enderecocompleto", "logradouro", "rua", "end"]);
         const partes = [[rua, col(r, ["numero", "num", "n"])].filter(Boolean).join(", "), col(r, ["complemento"]), col(r, ["bairro"]), col(r, ["cidade", "municipio"]), col(r, ["uf", "estado"]), col(r, ["cep"])].filter(Boolean);
