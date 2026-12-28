@@ -163,6 +163,8 @@ Depois do horário habitual de entrada mais a tolerância (15 min por padrão, a
 - O Ahgora informa a escala e a jornada de cada dia, mas não o horário. O horário habitual de cada jornada é a mediana da primeira batida dos últimos 45 dias.
 - Jornadas em que menos de 60% das pessoas batem ponto são tratadas como folga.
 - Quem está afastado (férias, atestado, dispensa de marcação) não gera aviso.
+- Sem a lista de afastamentos lida nas últimas 26 horas, nenhum aviso é enviado.
+- Só entra no alerta quem bateu ponto em algum dos 5 dias anteriores; ausência prolongada (férias coletivas, por exemplo) não gera aviso todo dia.
 - O turno noturno (entrada antes das 4h) fica fora do alerta.
 - Se mais da metade de quem já deveria ter entrado está sem batida, a rodada não avisa ninguém (feriado ou falha na leitura do relógio).
 

@@ -200,6 +200,7 @@ grant execute on function public.ponto_vincular(uuid, text) to authenticated;
 -- dias. Jornadas em que menos de 60% das pessoas batem ponto são tratadas como folga
 -- (domingo, por exemplo). Jornadas que começam antes das 4h (turno noturno, que
 -- atravessa a meia-noite) ficam fora do alerta.
+-- Só entra no alerta quem bateu ponto em algum dos 5 dias anteriores.
 -- ------------------------------------------------------------
 create or replace function public.ponto_previstos(p_data date, p_agora time, p_tolerancia integer)
 returns table (pis text, matricula text, nome text, departamento text, entrada_prevista time, bateu boolean)
@@ -235,7 +236,10 @@ as $$
     and j.dias >= 5 and j.com_batida >= 0.6 * j.dias
     and j.mediana_s >= 4 * 3600
     and j.mediana_s + p_tolerancia * 60 <= extract(epoch from p_agora)
-    and not exists (select 1 from public.ponto_afastamentos a where a.matricula = f.matricula and p_data between a.inicio and a.fim);
+    and not exists (select 1 from public.ponto_afastamentos a where a.matricula = f.matricula and p_data between a.inicio and a.fim)
+    -- só quem bateu ponto em algum dos 5 dias anteriores: ausência prolongada (férias
+    -- coletivas, por exemplo, que não aparecem nos afastamentos) não gera aviso todo dia
+    and exists (select 1 from public.ponto_batidas b where b.pis = f.pis and b.data >= p_data - 5 and b.data < p_data);
 $$;
 
 create or replace function public.ponto_gerar_alertas(p_data date default null, p_agora time default null)
@@ -256,6 +260,9 @@ begin
   select c.alertas_ativos, c.tolerancia_min into v_ativos, v_tol from public.ponto_config c where c.id = 1;
   if not coalesce(v_ativos, true) then return 0; end if;
   v_tol := coalesce(v_tol, 15);
+  -- Sem a lista de afastamentos em dia (lida pela atualização completa), quem está de
+  -- férias ou de atestado receberia aviso: nesse caso não avisa ninguém.
+  if not exists (select 1 from public.ponto_afastamentos a where a.atualizado_em > now() - interval '26 hours') then return 0; end if;
 
   select count(*), count(*) filter (where not p.bateu) into v_prev, v_falta
   from public.ponto_previstos(v_data, v_agora, v_tol) p;

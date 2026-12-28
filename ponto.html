@@ -299,7 +299,7 @@
         <label>Tolerância após a entrada (min)<input type="number" id="cTol" min="0" max="240" step="5" value="${Number(cfg.tolerancia_min) || 0}"></label>
         <button class="btn sm" id="cSalvar">Salvar</button>
       </div>
-      <p class="nota">O aviso sai para o próprio funcionário, para o supervisor dele e para os administradores, na aba Avisos do app. O horário de entrada de cada jornada é calculado pela primeira batida dos últimos 45 dias, porque o Ahgora informa a escala mas não o horário. Folgas, férias, atestados e dispensa de marcação não geram aviso; o turno noturno fica fora do alerta.</p>
+      <p class="nota">O aviso sai para o próprio funcionário, para o supervisor dele e para os administradores, na aba Avisos do app. O horário de entrada de cada jornada é calculado pela primeira batida dos últimos 45 dias, porque o Ahgora informa a escala mas não o horário. Folgas, afastamentos lançados no Ahgora (atestado, dispensa de marcação) e quem não bate ponto há mais de 5 dias não geram aviso; o turno noturno fica fora do alerta.</p>
       <h2 class="sec">Vínculo dos usuários do app com o cadastro do ponto <small>(${S.usuarios.filter((u) => u.ponto_matricula).length} de ${S.usuarios.length} vinculados)</small></h2>
       ${sugestoes.length ? `<div class="msg info">${sugestoes.length} usuário(s) têm o mesmo nome de um funcionário do Ahgora. <button class="btn sm" id="cAuto">Vincular esses ${sugestoes.length}</button></div>` : ""}
       ${tabela([["Usuário"], ["Perfil"], ["Cadastro no Ahgora"]], l, "Nenhum usuário.")}
