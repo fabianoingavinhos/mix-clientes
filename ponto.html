@@ -26,6 +26,10 @@
   .kpi[data-kpi].sel { border-color:var(--brand); background:var(--brand-soft); }
   a.hora-mapa { color:inherit; text-decoration:none; border-bottom:1px dotted var(--brand-2); }
   a.hora-mapa:hover { color:var(--brand); }
+  .exp { display:flex; gap:6px; flex-wrap:wrap; }
+  .progresso { height:8px; background:#e9edf2; border-radius:4px; overflow:hidden; margin:8px 0; max-width:420px; }
+  .progresso > div { height:100%; background:var(--brand); transition:width .2s; }
+  input.ll { width:170px; height:32px; padding:0 8px; border:1px solid var(--line); border-radius:8px; font:inherit; font-size:13px; }
   a.func { color:inherit; text-decoration:none; border-bottom:1px dotted var(--muted); cursor:pointer; }
   a.func:hover { color:var(--brand); border-bottom-color:var(--brand); }
   .alvo { scroll-margin-top:12px; }
@@ -68,6 +72,7 @@
   const ctx = await Mix.requireAuth();
   const p = ctx.profile;
   const ADMIN = p.role === "admin";
+  const PODE_EXPORTAR = !(Mix.perfilRestrito && Mix.perfilRestrito(p)); // mesmo critério das outras telas
   const root = el("root");
 
   // ---------------------------------------------------------------- utilidades
@@ -97,7 +102,7 @@
   const hoje = hojeRecife();
   const S = {
     mes: hoje.slice(0, 7), dia: hoje, dep: "", q: "", aba: ADMIN ? "dia" : "func", funcSel: p.ponto_matricula || "", kpi: "", heSoExcesso: false, alvo: "",
-    usuarios: [], cfg: null,
+    usuarios: [], cfg: null, onde: new Map(), raio: 150, enderecos: [], filtroOnde: "", geo: null, envio: "", exportando: "",
     limiteHE: Math.max(0, Number(LS.get("mix.ponto.limiteHE", "20")) || 0),
     func: [], bat: [], res: new Map(), sync: null, erro: "", carregando: true, sincronizando: false
   };
@@ -117,7 +122,10 @@
         const [us, cf] = await Promise.all([sb.from("profiles").select("id,login,nome,role,ponto_matricula").order("nome"), sb.rpc("ponto_config_ler")]);
         if (!us.error) S.usuarios = us.data || [];
         if (!cf.error) S.cfg = (cf.data || [])[0] || null;
+        const en = await tudo("ponto_enderecos", "matricula,endereco,lat,lng,situacao", (q) => q.order("matricula")).catch(() => null);
+        if (en) S.enderecos = en;
       }
+      await carregarOnde(ini, fim);
       S.func = func; S.bat = bat.map((b) => ({ pis: b.pis, data: b.data, hora: String(b.hora).slice(0, 5), lat: b.lat, lng: b.lng, nrep: b.nrep }));
       S.res = new Map();
       for (const r of res) { if (!S.res.has(r.matricula)) S.res.set(r.matricula, {}); S.res.get(r.matricula)[r.nome] = r.valor; }
@@ -131,6 +139,15 @@
     }
     S.carregando = false; render();
   }
+
+  // Distância de cada batida até o endereço do funcionário (calculada no banco).
+  async function carregarOnde(ini, fim) {
+    const [od, ra] = await Promise.all([sb.rpc("ponto_onde", { p_ini: ini, p_fim: fim }), sb.rpc("ponto_raio_ler")]);
+    S.onde = new Map();
+    if (!od.error && Array.isArray(od.data)) for (const [pis, data, hora, m] of od.data) S.onde.set(pis + "|" + data + "|" + hora, m);
+    if (!ra.error && Number(ra.data) > 0) S.raio = Number(ra.data);
+  }
+  const periodo = () => { const [ano, mes] = S.mes.split("-").map(Number); return [S.mes + "-01", S.mes + "-" + p2(new Date(ano, mes, 0).getDate())]; };
 
   async function sincronizar(modo) {
     if (S.sincronizando) return;
@@ -188,6 +205,10 @@
     const bateram = [...new Set(doDia.map((b) => b.pis))].map((pis) => ({ f: quem(pis), horas: pessoaDia.get(pis + "|" + S.dia) || [] }))
       .sort((a, b) => a.horas[0].localeCompare(b.horas[0]) || a.f.nome.localeCompare(b.f.nome, "pt"));
     const pisQueBateu = new Set(bateram.map((x) => x.f.pis));
+    // em casa ou em rota (só para quem tem endereço cadastrado e batida com localização)
+    const temOnde = S.onde.size > 0;
+    const emCasa = (b) => { const m = S.onde.get(b.pis + "|" + b.data + "|" + b.hora); return m == null ? null : m <= S.raio; };
+    const casaNoDia = new Set(doDia.filter((b) => emCasa(b) === true).map((b) => b.pis));
     const ativosQueBateram = ativos.filter((f) => pisQueBateu.has(f.pis)).length;
     const naoBateram = ativos.filter((f) => !pisQueBateu.has(f.pis));
 
@@ -215,7 +236,7 @@
     return { ativos, bat, porDia, diasImpares, impares, doDia, bateram, ativosQueBateram, naoBateram, linhas, porMat, nomesHE: [...nomesHE].sort(),
       comHE, excesso, negativos, saldoNeg, ocorr, quem,
       heTotal: comHE.reduce((s, l) => s + l.heTotal, 0), saldoNegTotal: saldoNeg.reduce((s, l) => s + l.saldo, 0),
-      temTotais: S.res.size > 0, pessoaDia, localDe, usoAparelho, aparelhosDia };
+      temTotais: S.res.size > 0, pessoaDia, localDe, usoAparelho, aparelhosDia, temOnde, emCasa, casaNoDia };
   }
 
   // ---------------------------------------------------------------- telas
@@ -230,6 +251,10 @@
   const SELO_COMP = `<span class="badge brand" title="Aparelho usado por mais de uma pessoa neste mês">ponto compartilhado</span>`, SELO_CEL = `<span class="badge gray" title="Aparelho usado só por esta pessoa neste mês">celular</span>`;
   const origemDia = (c, pis, d) => { const ap = c.aparelhosDia.get(pis + "|" + d); if (!ap) return "—"; let comp = false, cel = false; for (const n of ap) { if ((c.usoAparelho.get(n) || new Set()).size > 1) comp = true; else cel = true; } return (comp ? SELO_COMP : "") + (comp && cel ? " " : "") + (cel ? SELO_CEL : ""); };
   const origem = (c, b) => { if (!b.nrep) return "—"; const n = (c.usoAparelho.get(b.nrep) || new Set()).size; return n > 1 ? SELO_COMP : SELO_CEL; };
+  // Em casa ou em rota: distância da batida até o endereço cadastrado, comparada com o raio.
+  const seloOnde = (m) => m == null ? "" : m <= S.raio ? `<span class="badge warn" title="A ${fmtInt(m)} m do endereço cadastrado">em casa</span>` : `<span class="badge ok" title="A ${m >= 1000 ? (m / 1000).toFixed(1).replace(".", ",") + " km" : fmtInt(m) + " m"} do endereço cadastrado">em rota</span>`;
+  const ondeBatida = (b) => seloOnde(S.onde.get(b.pis + "|" + b.data + "|" + b.hora));
+  const ondeDia = (pis, d, hs) => { let casa = false, rota = false; for (const h of hs) { const m = S.onde.get(pis + "|" + d + "|" + h); if (m == null) continue; if (m <= S.raio) casa = true; else rota = true; } return !casa && !rota ? "—" : (casa ? `<span class="badge warn">em casa</span>` : "") + (casa && rota ? " " : "") + (rota ? `<span class="badge ok">em rota</span>` : ""); };
   const nomeF = (f) => f && f.ativo && f.matricula ? `<a class="func" href="#" data-func="${esc(f.matricula)}" title="Ver o ponto diário de ${esc(f.nome)}">${esc(f.nome)}</a>` : esc(f ? f.nome : "");
 
   function grafico(c) {
@@ -247,22 +272,26 @@
   function abaDia(c) {
     const selos = (pis) => { const l = c.porMat.get(pis); if (!l) return ""; return (l.ferias ? ` <span class="badge gray">férias no mês</span>` : "") + (l.atestado ? ` <span class="badge gray">atestado no mês</span>` : ""); };
     const bateu = c.bateram.map((x) => `<tr><td data-l="Funcionário">${nomeF(x.f)}${x.f.ativo || x.f.semCadastro ? "" : ` <span class="badge gray">demitido</span>`}</td><td data-l="Departamento">${esc(x.f.departamento || "—")}</td>
-      <td data-l="Batidas" class="horas">${horas(c, x.f.pis, S.dia, x.horas)}</td><td data-l="Origem">${origemDia(c, x.f.pis, S.dia)}</td>
+      <td data-l="Batidas" class="horas">${horas(c, x.f.pis, S.dia, x.horas)}</td><td data-l="Origem">${origemDia(c, x.f.pis, S.dia)}</td>${c.temOnde ? `<td data-l="Onde bateu">${ondeDia(x.f.pis, S.dia, x.horas)}</td>` : ""}
       <td data-l="Situação">${x.horas.length % 2 ? `<span class="badge warn">${S.dia === hoje ? "em jornada" : "ímpar"}</span>` : `<span class="badge ok">par</span>`}</td></tr>`);
     const nao = c.naoBateram.map((f) => `<tr><td data-l="Funcionário">${nomeF(f)}${selos(f.pis)}</td><td data-l="Departamento">${esc(f.departamento || "—")}</td><td data-l="Cargo">${esc(f.cargo || "—")}</td></tr>`);
     return `<div class="duas">
-      <div><h2 class="sec alvo" id="secBateu">Quem bateu <small>(${c.bateram.length})</small></h2>${tabela([["Funcionário"], ["Departamento"], ["Batidas"], ["Origem"], ["Situação"]], bateu, "Nenhuma batida neste dia.")}</div>
+      <div><h2 class="sec alvo" id="secBateu">Quem bateu <small>(${c.bateram.length})</small></h2>${tabela([["Funcionário"], ["Departamento"], ["Batidas"], ["Origem"], ...(c.temOnde ? [["Onde bateu"]] : []), ["Situação"]], bateu, "Nenhuma batida neste dia.")}</div>
       <div><h2 class="sec alvo" id="secNao">Quem não bateu <small>(${c.naoBateram.length})</small></h2>${tabela([["Funcionário"], ["Departamento"], ["Cargo"]], nao, "Todos os funcionários ativos bateram ponto.")}
         <p class="nota">Toque num horário para ver no mapa onde a batida foi feita. A coluna Origem diz se a pessoa bateu no celular ou num ponto compartilhado. Sem batida não quer dizer falta: folgas, escalas e afastamentos não entram nesta lista. Os selos indicam férias ou atestado lançados em algum dia do mês.</p></div>
     </div>`;
   }
   function abaBatidas(c) {
-    const l = c.doDia.map((b) => { const f = c.quem(b.pis), tem = b.lat != null && b.lng != null;
+    const lista = c.doDia.filter((b) => !S.filtroOnde || (S.filtroOnde === "casa" ? c.emCasa(b) === true : c.emCasa(b) === false));
+    const l = lista.map((b) => { const f = c.quem(b.pis), tem = b.lat != null && b.lng != null;
       return `<tr><td data-l="Dia">${dataBR(b.data)}</td><td data-l="Hora" class="horas"><b>${esc(b.hora)}</b></td><td data-l="Funcionário">${nomeF(f)}</td><td data-l="Departamento">${esc(f.departamento || "—")}</td>
-        <td data-l="Origem">${origem(c, b)}</td><td data-l="Local">${tem ? `<a href="${urlMapa([b.lat, b.lng])}" target="_blank" rel="noopener">📍 ver no mapa</a>` : `<span class="muted">sem localização</span>`}</td></tr>`; });
+        <td data-l="Origem">${origem(c, b)}</td>${c.temOnde ? `<td data-l="Onde bateu">${ondeBatida(b) || "—"}</td>` : ""}<td data-l="Local">${tem ? `<a href="${urlMapa([b.lat, b.lng])}" target="_blank" rel="noopener">📍 ver no mapa</a>` : `<span class="muted">sem localização</span>`}</td></tr>`; });
     const comLocal = c.doDia.filter((b) => b.lat != null && b.lng != null).length;
-    return `<h2 class="sec alvo" id="secBatidas">Dia e hora de cada batida <small>(${c.doDia.length} em ${dataBR(S.dia)} · ${comLocal} com localização)</small></h2>${tabela([["Dia"], ["Hora"], ["Funcionário"], ["Departamento"], ["Origem"], ["Local"]], l, "Nenhuma batida neste dia.")}
-      <p class="nota">O link abre o Google Maps no ponto que o aparelho informou ao Ahgora na hora da batida. A origem é deduzida: aparelho usado por mais de uma pessoa no mês aparece como ponto compartilhado; usado por uma só, como celular.</p>`;
+    const nCasa = c.doDia.filter((b) => c.emCasa(b) === true).length, nRota = c.doDia.filter((b) => c.emCasa(b) === false).length;
+    return `<h2 class="sec alvo" id="secBatidas">Dia e hora de cada batida <small>(${c.doDia.length} em ${dataBR(S.dia)} · ${comLocal} com localização)</small></h2>
+      ${c.temOnde ? `<div class="abas" style="margin:0 0 10px">${[["", "Todas", c.doDia.length], ["casa", "Em casa", nCasa], ["rota", "Em rota", nRota]].map(([k, n, q]) => `<button type="button" data-onde="${k}" class="${S.filtroOnde === k ? "on" : ""}">${n} <em>(${q})</em></button>`).join("")}</div>` : ""}
+      ${tabela([["Dia"], ["Hora"], ["Funcionário"], ["Departamento"], ["Origem"], ...(c.temOnde ? [["Onde bateu"]] : []), ["Local"]], l, "Nenhuma batida neste dia.")}
+      <p class="nota">O link abre o Google Maps no ponto que o aparelho informou ao Ahgora na hora da batida. A origem é deduzida: aparelho usado por mais de uma pessoa no mês aparece como ponto compartilhado; usado por uma só, como celular.${c.temOnde ? ` "Em casa" = batida a até ${fmtInt(S.raio)} m do endereço cadastrado do funcionário; "em rota" = mais longe que isso. Quem não tem endereço cadastrado fica sem essa marcação.` : ""}</p>`;
   }
   function abaHE(c) {
     const lista = S.heSoExcesso ? c.excesso : c.comHE;
@@ -310,7 +339,7 @@
       const sit = futuro ? "" : !hs.length ? (ds === 0 ? `<span class="badge gray">sem batida</span>` : `<span class="badge bad">sem batida</span>`)
         : hs.length % 2 ? `<span class="badge warn">${d === hoje ? "em jornada" : "ímpar"}</span>` : `<span class="badge ok">ok</span>`;
       return `<tr${d === hoje ? ` style="background:var(--brand-soft)"` : ""}><td data-l="Dia" class="horas">${dataBR(d)}</td><td data-l="Dia da semana">${DIAS[ds]}</td>
-        <td data-l="Batidas" class="horas">${hs.length ? horas(c, f.pis, d, hs) : "—"}</td><td data-l="Origem">${hs.length ? origemDia(c, f.pis, d) : ""}</td><td data-l="Qtd." class="num">${hs.length || ""}</td><td data-l="Situação">${sit}</td></tr>`;
+        <td data-l="Batidas" class="horas">${hs.length ? horas(c, f.pis, d, hs) : "—"}</td><td data-l="Origem">${hs.length ? origemDia(c, f.pis, d) : ""}</td>${c.temOnde ? `<td data-l="Onde bateu">${hs.length ? ondeDia(f.pis, d, hs) : ""}</td>` : ""}<td data-l="Qtd." class="num">${hs.length || ""}</td><td data-l="Situação">${sit}</td></tr>`;
     });
     const v = (re) => { for (const k in r) if (re.test(k) && !/\(dias\)/i.test(k)) return r[k]; return null; };
     return `<h2 class="sec alvo" id="secFunc">Ponto diário${lista.length > 1 ? " por funcionário" : ""}</h2>
@@ -324,7 +353,7 @@
         <div class="kpi ${(l.saldo || 0) < 0 ? "bad" : ""}"><div class="l">Saldo do banco</div><div class="v">${fmtH(l.saldo ?? null)}</div><div class="s">banco no mês: ${fmtH(l.bancoMes ?? null)}</div></div>
         <div class="kpi ${l.falta || l.atraso ? "warn" : ""}"><div class="l">Faltas e atrasos</div><div class="v">${esc(l.falta || "—")}</div><div class="s">atrasos: ${esc(l.atraso || "—")}</div></div>
       </div>
-      ${tabela([["Dia"], ["Dia da semana"], ["Batidas"], ["Origem"], ["Qtd.", "num"], ["Situação"]], linhas, "")}`;
+      ${tabela([["Dia"], ["Dia da semana"], ["Batidas"], ["Origem"], ...(c.temOnde ? [["Onde bateu"]] : []), ["Qtd.", "num"], ["Situação"]], linhas, "")}`;
   }
   // Administrador: liga cada usuário do app ao seu cadastro no Ahgora e ajusta os alertas.
   const semAcento = (t) => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim().toUpperCase();
@@ -357,6 +386,238 @@
     if (Mix.toast) Mix.toast(pares.length > 1 ? pares.length + " vínculos gravados" : "Vínculo gravado");
   }
 
+  // ------------------------------------------------------------ bibliotecas sob demanda
+  const LIBS = {
+    xlsx: "https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js",
+    jspdf: "https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js",
+    autotable: "https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"
+  };
+  const carregadas = {};
+  const carregarLib = (nome) => carregadas[nome] || (carregadas[nome] = new Promise((ok, erro) => {
+    const sc = document.createElement("script"); sc.src = LIBS[nome]; sc.onload = ok;
+    sc.onerror = () => { delete carregadas[nome]; erro(new Error("Não foi possível carregar o componente de exportação. Verifique a internet e tente de novo.")); };
+    document.head.appendChild(sc);
+  }));
+
+  // ------------------------------------------------------------ endereços (administrador)
+  const chave = (t) => semAcento(t).toLowerCase().replace(/[^a-z0-9]/g, "");
+  const semZeros = (m) => String(m == null ? "" : m).trim().replace(/^0+(?=.)/, "");
+  const numero = (v) => { const n = typeof v === "number" ? v : parseFloat(String(v == null ? "" : v).trim().replace(",", ".")); return Number.isFinite(n) ? n : null; };
+  const pontoValido = (lat, lng) => lat != null && lng != null && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && (lat !== 0 || lng !== 0);
+
+  function abaEnd() {
+    const ativos = S.func.filter((f) => f.ativo && f.matricula), porMat = new Map(ativos.map((f) => [f.matricula, f]));
+    const lista = S.enderecos.map((e) => ({ e, f: porMat.get(e.matricula) })).sort((a, b) => (a.f ? a.f.nome : "~" + a.e.matricula).localeCompare(b.f ? b.f.nome : "~" + b.e.matricula, "pt"));
+    const noMapa = S.enderecos.filter((e) => pontoValido(e.lat, e.lng)).length, pend = S.enderecos.filter((e) => !pontoValido(e.lat, e.lng) && e.endereco && e.situacao !== "nao_encontrado").length;
+    const naoAchados = S.enderecos.filter((e) => e.situacao === "nao_encontrado").length;
+    const SIT = { localizado: `<span class="badge ok">no mapa</span>`, manual: `<span class="badge ok">ponto informado</span>`, pendente: `<span class="badge gray">a localizar</span>`, nao_encontrado: `<span class="badge bad">endereço não encontrado</span>` };
+    const l = lista.map(({ e, f }) => { const ok = pontoValido(e.lat, e.lng);
+      return `<tr><td data-l="Funcionário">${f ? nomeF(f) : `<span class="muted">matrícula ${esc(e.matricula)} (sem cadastro ativo)</span>`}</td><td data-l="Endereço">${esc(e.endereco || "—")}</td>
+        <td data-l="Situação">${SIT[e.situacao] || esc(e.situacao)}</td>
+        <td data-l="Ponto no mapa">${ok ? `<a href="${urlMapa([e.lat, e.lng])}" target="_blank" rel="noopener">📍 conferir</a>` : `<input class="ll" data-ll="${esc(e.matricula)}" placeholder="latitude, longitude" aria-label="Latitude e longitude de ${esc(f ? f.nome : e.matricula)}">`}</td></tr>`; });
+    const g = S.geo;
+    return `<h2 class="sec alvo" id="secEnd">Endereços dos funcionários <small>(${S.enderecos.length} cadastrados · ${noMapa} com ponto no mapa)</small></h2>
+      <p class="sub" style="margin:0 0 10px">Suba a relação de funcionários com o endereço de cada um. A tela compara o local de cada batida com esse endereço e marca se foi <b>em casa</b> ou <b>em rota</b>.</p>
+      <div class="pt-toolbar" style="margin-top:0">
+        <label>Planilha de endereços (.xlsx ou .csv)<input type="file" id="eArq" accept=".xlsx,.xls,.csv" style="padding:6px 8px;height:auto"></label>
+        <button class="btn ghost sm" id="eModelo" type="button">⬇ Baixar modelo já com os funcionários</button>
+        <label>Raio que conta como "em casa" (m)<input type="number" id="eRaio" min="20" max="5000" step="10" value="${S.raio}"></label>
+        <button class="btn sm" id="eRaioSalvar" type="button">Salvar raio</button>
+      </div>
+      ${S.envio ? `<div class="msg info">${S.envio}</div>` : ""}
+      ${g ? `<div class="msg info">Localizando endereços no mapa: ${g.feitos} de ${g.total}${g.falhas ? ` (${g.falhas} não encontrados)` : ""}. <button class="btn ghost sm" id="eParar" type="button">Parar</button><div class="progresso"><div style="width:${Math.round(g.feitos / Math.max(1, g.total) * 100)}%"></div></div></div>`
+        : pend ? `<div class="msg warn">${pend} endereço(s) ainda sem ponto no mapa. <button class="btn sm" id="eGeo" type="button">Localizar ${pend} no mapa</button><br><small>A localização consulta o serviço público OpenStreetMap: só o texto do endereço é enviado, sem o nome do funcionário, um por segundo.</small></div>` : ""}
+      ${naoAchados && !g ? `<div class="msg warn">${naoAchados} endereço(s) não foram encontrados no mapa. Corrija o endereço na planilha e suba de novo, ou informe a latitude e a longitude na linha do funcionário.</div>` : ""}
+      ${tabela([["Funcionário"], ["Endereço"], ["Situação"], ["Ponto no mapa"]], l, "Nenhum endereço cadastrado. Baixe o modelo, preencha a coluna Endereço e suba a planilha.")}
+      <p class="nota">Colunas aceitas na planilha: Matrícula (ou Nome), Endereço (ou Rua, Número, Bairro, Cidade, UF e CEP separados) e, se você já tiver, Latitude e Longitude. Subir de novo atualiza os endereços; quem não está na planilha fica como estava. Os endereços aparecem só para o administrador.</p>`;
+  }
+
+  async function baixarModelo() {
+    try {
+      await carregarLib("xlsx");
+      const jaTem = new Map(S.enderecos.map((e) => [e.matricula, e]));
+      const linhas = S.func.filter((f) => f.ativo && f.matricula).sort((a, b) => a.nome.localeCompare(b.nome, "pt"))
+        .map((f) => { const e = jaTem.get(f.matricula) || {}; return [f.matricula, f.nome, f.departamento || "", e.endereco || "", e.lat ?? "", e.lng ?? ""]; });
+      const ws = XLSX.utils.aoa_to_sheet([["Matrícula", "Nome", "Departamento", "Endereço", "Latitude", "Longitude"], ...linhas]);
+      ws["!cols"] = [{ wch: 12 }, { wch: 38 }, { wch: 20 }, { wch: 60 }, { wch: 12 }, { wch: 12 }];
+      for (let i = 0; i < linhas.length; i++) { const c = ws["A" + (i + 2)]; if (c) { c.t = "s"; c.v = String(linhas[i][0]); } } // matrícula como texto (mantém zeros à esquerda)
+      const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Endereços");
+      XLSX.writeFile(wb, "modelo_enderecos_funcionarios.xlsx");
+    } catch (e) { S.erro = e.message || String(e); render(); }
+  }
+
+  async function enviarEnderecos(arquivo) {
+    S.envio = "Lendo a planilha…"; S.erro = ""; render();
+    try {
+      await carregarLib("xlsx");
+      const wb = XLSX.read(await arquivo.arrayBuffer(), { type: "array" });
+      const linhas = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: "", raw: false });
+      if (!linhas.length) throw new Error("A planilha está vazia.");
+      const col = (obj, nomes) => { for (const k of Object.keys(obj)) if (nomes.includes(chave(k))) return String(obj[k] == null ? "" : obj[k]).trim(); return ""; };
+      const ativos = S.func.filter((f) => f.ativo && f.matricula);
+      const porMat = new Map(ativos.map((f) => [semZeros(f.matricula), f])), porNome = new Map();
+      for (const f of ativos) { const k = semAcento(f.nome); porNome.set(k, porNome.has(k) ? null : f); } // nome repetido não serve para identificar
+      const jaTem = new Map(S.enderecos.map((e) => [e.matricula, e]));
+      const gravar = new Map(), semPar = [], semEndereco = [];
+      for (const r of linhas) {
+        const mat = col(r, ["matricula", "mat", "codigo", "cod"]), nome = col(r, ["nome", "funcionario", "colaborador", "nomecompleto"]);
+        if (!mat && !nome) continue;
+        const f = (mat && porMat.get(semZeros(mat))) || (nome && porNome.get(semAcento(nome))) || null;
+        if (!f) { semPar.push(nome || mat); continue; }
+        const rua = col(r, ["endereco", "enderecocompleto", "logradouro", "rua", "end"]);
+        const partes = [[rua, col(r, ["numero", "num", "n"])].filter(Boolean).join(", "), col(r, ["complemento"]), col(r, ["bairro"]), col(r, ["cidade", "municipio"]), col(r, ["uf", "estado"]), col(r, ["cep"])].filter(Boolean);
+        const endereco = partes.join(", ").replace(/\s+/g, " ").trim();
+        const lat = numero(col(r, ["latitude", "lat"])), lng = numero(col(r, ["longitude", "lng", "lon", "long"]));
+        if (!endereco && !pontoValido(lat, lng)) { semEndereco.push(f.nome); continue; }
+        const antes = jaTem.get(f.matricula);
+        let linha;
+        if (pontoValido(lat, lng)) linha = { matricula: f.matricula, endereco: endereco || (antes && antes.endereco) || null, lat, lng, situacao: "manual" };
+        else if (antes && antes.endereco === endereco && pontoValido(antes.lat, antes.lng)) linha = { ...antes }; // mesmo endereço: mantém o ponto já localizado
+        else linha = { matricula: f.matricula, endereco, lat: null, lng: null, situacao: "pendente" };
+        linha.atualizado_em = new Date().toISOString();
+        gravar.set(f.matricula, linha);
+      }
+      const lote = [...gravar.values()];
+      if (!lote.length) throw new Error("Nenhuma linha da planilha foi reconhecida. Confira se há uma coluna Matrícula (ou Nome) e uma coluna Endereço.");
+      for (let i = 0; i < lote.length; i += 200) { const { error } = await sb.from("ponto_enderecos").upsert(lote.slice(i, i + 200), { onConflict: "matricula" }); if (error) throw error; }
+      for (const x of lote) jaTem.set(x.matricula, x);
+      S.enderecos = [...jaTem.values()];
+      await carregarOnde(...periodo());
+      S.envio = `${lote.length} endereço(s) gravado(s).` + (semPar.length ? ` ${semPar.length} linha(s) sem funcionário ativo correspondente: ${esc(semPar.slice(0, 8).join("; "))}${semPar.length > 8 ? "…" : ""}.` : "") + (semEndereco.length ? ` ${semEndereco.length} funcionário(s) com o endereço em branco.` : "");
+    } catch (e) {
+      S.envio = ""; S.erro = /ponto_enderecos|schema cache/i.test(e.message || "") ? "A tabela de endereços ainda não existe. Execute o schema_ponto.sql no Supabase." : "Não foi possível ler a planilha: " + (e.message || e);
+    }
+    render();
+  }
+
+  // Transforma o endereço em ponto no mapa (OpenStreetMap), um por segundo.
+  async function localizarEnderecos() {
+    if (S.geo) return;
+    const fila = S.enderecos.filter((e) => !pontoValido(e.lat, e.lng) && e.endereco && e.situacao !== "nao_encontrado");
+    S.geo = { total: fila.length, feitos: 0, falhas: 0, parar: false }; render();
+    for (const e of fila) {
+      if (S.geo.parar) break;
+      let lat = null, lng = null;
+      try {
+        const r = await fetch("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=br&q=" + encodeURIComponent(e.endereco), { headers: { Accept: "application/json" } });
+        const j = r.ok ? await r.json() : [];
+        if (j && j[0]) { lat = numero(j[0].lat); lng = numero(j[0].lon); }
+      } catch (_) { /* fica para a próxima tentativa */ }
+      const achou = pontoValido(lat, lng);
+      const novo = { matricula: e.matricula, lat: achou ? lat : null, lng: achou ? lng : null, situacao: achou ? "localizado" : "nao_encontrado", atualizado_em: new Date().toISOString() };
+      const { error } = await sb.from("ponto_enderecos").update(novo).eq("matricula", e.matricula);
+      if (!error) Object.assign(e, novo);
+      S.geo.feitos++; if (!achou) S.geo.falhas++;
+      if (S.aba === "end") render();
+      await new Promise((ok) => setTimeout(ok, 1100));
+    }
+    S.geo = null;
+    await carregarOnde(...periodo());
+    render();
+  }
+
+  async function definirPonto(matricula, texto) {
+    const m = /^\s*(-?\d+(?:[.,]\d+)?)\s*[,; ]\s*(-?\d+(?:[.,]\d+)?)\s*$/.exec(texto || "");
+    const lat = m ? numero(m[1]) : null, lng = m ? numero(m[2]) : null;
+    if (!pontoValido(lat, lng)) { S.erro = "Informe a latitude e a longitude separadas por vírgula, por exemplo: -8.0476, -34.8770"; render(); return; }
+    const novo = { lat, lng, situacao: "manual", atualizado_em: new Date().toISOString() };
+    const { error } = await sb.from("ponto_enderecos").update(novo).eq("matricula", matricula);
+    if (error) { S.erro = "Não foi possível gravar o ponto: " + error.message; render(); return; }
+    const e = S.enderecos.find((x) => x.matricula === matricula); if (e) Object.assign(e, novo);
+    S.erro = ""; await carregarOnde(...periodo()); render();
+  }
+
+  // ------------------------------------------------------------ exportação (Excel e PDF)
+  // Leva o que está na tela: os indicadores e a(s) tabela(s) da aba aberta, com os filtros aplicados.
+  function coletar() {
+    const txt = (n) => (n.textContent || "").replace(/\s+/g, " ").trim();
+    const blocos = [];
+    root.querySelectorAll(".table-wrap table").forEach((tb) => {
+      let h = tb.closest(".table-wrap").previousElementSibling;
+      while (h && !h.matches("h2.sec")) h = h.previousElementSibling;
+      const cab = [...tb.tHead.rows[0].cells].map(txt);
+      const linhas = [...tb.tBodies[0].rows].filter((r) => r.cells.length === cab.length).map((r) => [...r.cells].map((td) => {
+        const a = td.querySelector("a[href^='https://www.google.com/maps']"), inp = td.querySelector("input");
+        return { t: inp ? "" : txt(td).replace(/^📍\s*/, ""), url: a && td.querySelectorAll("a").length === 1 && /mapa|conferir/.test(txt(td)) ? a.href : null };
+      }));
+      blocos.push({ titulo: h ? txt(h) : "Dados", cab, linhas });
+    });
+    const kpis = [...root.querySelectorAll(".kpis .kpi")].map((k) => [txt(k.querySelector(".l")), txt(k.querySelector(".v")), k.querySelector(".s") ? txt(k.querySelector(".s")) : ""]);
+    const h1 = root.querySelector("h1"), sub = root.querySelector(".client-head .sub");
+    const filtros = [["Mês", S.mes.slice(5) + "/" + S.mes.slice(0, 4)], ...(root.querySelector("#fDia") ? [["Dia", dataBR(S.dia)]] : []), ...(S.dep ? [["Departamento", S.dep]] : []), ...(S.q.trim() ? [["Busca", S.q.trim()]] : [])];
+    return { titulo: h1 ? txt(h1) : "Ponto", sub: sub ? txt(sub) : "", filtros, kpis, blocos, gerado: new Date().toLocaleString("pt-BR", { timeZone: "America/Recife", dateStyle: "short", timeStyle: "short" }) };
+  }
+  const nomeArquivo = (d) => ("ponto_" + semAcento(d.blocos[0] ? d.blocos[0].titulo.replace(/\(.*$/, "") : d.titulo).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 40) + "_" + (root.querySelector("#fDia") && ["dia", "batidas"].includes(S.aba) ? S.dia : S.mes));
+
+  async function exportar(tipo) {
+    if (S.exportando) return;
+    const d = coletar();
+    if (!d.blocos.length) { S.erro = "Não há tabela nesta tela para exportar."; render(); return; }
+    S.exportando = tipo; S.erro = ""; render();
+    try {
+      if (tipo === "xlsx") {
+        await carregarLib("xlsx");
+        const wb = XLSX.utils.book_new();
+        const resumo = [[d.titulo], [d.sub], ["Gerado em", d.gerado], [], ...d.filtros, [], ...(d.kpis.length ? [["Indicador", "Valor", "Detalhe"], ...d.kpis] : [])];
+        const wr = XLSX.utils.aoa_to_sheet(resumo); wr["!cols"] = [{ wch: 30 }, { wch: 26 }, { wch: 44 }];
+        XLSX.utils.book_append_sheet(wb, wr, "Resumo");
+        const usados = new Set(["resumo"]);
+        d.blocos.forEach((b, i) => {
+          const ws = XLSX.utils.aoa_to_sheet([[b.titulo], [], b.cab, ...b.linhas.map((r) => r.map((c) => c.t))]);
+          b.linhas.forEach((r, ri) => r.forEach((c, ci) => { if (c.url) { const ref = XLSX.utils.encode_cell({ r: ri + 3, c: ci }); if (ws[ref]) ws[ref].l = { Target: c.url, Tooltip: "Abrir no Google Maps" }; } }));
+          ws["!cols"] = b.cab.map((h, ci) => ({ wch: Math.min(60, Math.max(h.length + 2, ...b.linhas.slice(0, 300).map((r) => r[ci].t.length + 2))) }));
+          ws["!autofilter"] = { ref: XLSX.utils.encode_range({ s: { r: 2, c: 0 }, e: { r: 2 + b.linhas.length, c: b.cab.length - 1 } }) };
+          let nome = b.titulo.replace(/\(.*$/, "").replace(/[\\/?*[\]:]/g, " ").trim().slice(0, 28) || "Dados " + (i + 1);
+          while (usados.has(nome.toLowerCase())) nome = nome.slice(0, 26) + " " + (i + 1);
+          usados.add(nome.toLowerCase());
+          XLSX.utils.book_append_sheet(wb, ws, nome);
+        });
+        XLSX.writeFile(wb, nomeArquivo(d) + ".xlsx");
+      } else {
+        await carregarLib("jspdf"); await carregarLib("autotable");
+        const doc = new window.jspdf.jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
+        const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight(), M = 32;
+        const VINHO = [122, 31, 43], TINTA = [27, 34, 48], MUDO = [100, 112, 127], LINHA = [225, 230, 237];
+        const limpo = (t) => String(t == null ? "" : t).replace(/[^\x20-\xFF\u2013\u2014\u2026]/g, "").replace(/\s+/g, " ").trim(); // a fonte padrão do PDF não tem emoji
+        doc.setFillColor(...VINHO); doc.rect(0, 0, W, 54, "F");
+        doc.setTextColor(255); doc.setFont("helvetica", "bold"); doc.setFontSize(16); doc.text(limpo(d.titulo), M, 26);
+        doc.setFont("helvetica", "normal"); doc.setFontSize(9); doc.text(limpo(d.sub), M, 42);
+        doc.text(limpo(Mix.cfg && Mix.cfg.EMPRESA || ""), W - M, 26, { align: "right" });
+        doc.setTextColor(...MUDO); doc.setFontSize(9);
+        doc.text(limpo(d.filtros.map(([k, v]) => k + ": " + v).join("   ·   ") + "   ·   Gerado em " + d.gerado), M, 72);
+        let y = 84;
+        if (d.kpis.length) { // indicadores em cartões, como na tela
+          const porLinha = Math.min(d.kpis.length, 5), larg = (W - 2 * M - (porLinha - 1) * 8) / porLinha;
+          d.kpis.forEach((k, i) => {
+            const x = M + (i % porLinha) * (larg + 8), yy = y + Math.floor(i / porLinha) * 52;
+            doc.setDrawColor(...LINHA); doc.setFillColor(250, 251, 252); doc.roundedRect(x, yy, larg, 44, 5, 5, "FD");
+            doc.setTextColor(...MUDO); doc.setFont("helvetica", "normal"); doc.setFontSize(7); doc.text(limpo(k[0]).toUpperCase(), x + 8, yy + 12);
+            doc.setTextColor(...TINTA); doc.setFont("helvetica", "bold"); doc.setFontSize(13); doc.text(limpo(k[1]), x + 8, yy + 28, { maxWidth: larg - 16 });
+            doc.setTextColor(...MUDO); doc.setFont("helvetica", "normal"); doc.setFontSize(7); doc.text(limpo(k[2]), x + 8, yy + 38, { maxWidth: larg - 16 });
+          });
+          y += Math.ceil(d.kpis.length / porLinha) * 52 + 6;
+        }
+        d.blocos.forEach((b) => {
+          if (y > H - 110) { doc.addPage(); y = M; }
+          doc.setTextColor(...TINTA); doc.setFont("helvetica", "bold"); doc.setFontSize(11); doc.text(limpo(b.titulo), M, y + 10);
+          doc.autoTable({
+            startY: y + 18, margin: { left: M, right: M, bottom: 30 }, theme: "plain",
+            head: [b.cab.map((h) => limpo(h).toUpperCase())], body: b.linhas.map((r) => r.map((c) => limpo(c.t))),
+            styles: { font: "helvetica", fontSize: 8, cellPadding: { top: 4, bottom: 4, left: 6, right: 6 }, textColor: TINTA, lineColor: LINHA, lineWidth: { bottom: 0.5 }, overflow: "linebreak" },
+            headStyles: { fillColor: [243, 245, 248], textColor: MUDO, fontSize: 7, fontStyle: "bold" },
+            didParseCell: (x) => { if (x.section === "body") { const c = b.linhas[x.row.index][x.column.index]; if (c.url) x.cell.styles.textColor = VINHO; else if (/^-\d/.test(c.t)) x.cell.styles.textColor = [179, 38, 30]; } },
+            didDrawCell: (x) => { if (x.section === "body") { const c = b.linhas[x.row.index][x.column.index]; if (c.url) doc.link(x.cell.x, x.cell.y, x.cell.width, x.cell.height, { url: c.url }); } }
+          });
+          y = doc.lastAutoTable.finalY + 18;
+        });
+        const paginas = doc.getNumberOfPages();
+        for (let i = 1; i <= paginas; i++) { doc.setPage(i); doc.setFont("helvetica", "normal"); doc.setFontSize(8); doc.setTextColor(...MUDO); doc.text(`Página ${i} de ${paginas}`, W - M, H - 14, { align: "right" }); doc.text(limpo(d.titulo + " · " + d.gerado), M, H - 14); }
+        doc.save(nomeArquivo(d) + ".pdf");
+      }
+    } catch (e) { S.erro = "Não foi possível exportar: " + (e.message || e); }
+    S.exportando = ""; render();
+  }
+
   function render() {
     const foco = document.activeElement && document.activeElement.id, pos = foco === "fQ" ? document.activeElement.selectionStart : null;
     const deps = [...new Set(S.func.filter((f) => f.ativo).map((f) => f.departamento || ""))].filter(Boolean).sort((a, b) => a.localeCompare(b, "pt"));
@@ -377,7 +638,7 @@
             <h1>${ADMIN ? "Controle de ponto" : simples ? "Meu ponto" : "Ponto da equipe"}</h1>
             <p class="sub" style="margin:0">TOTVS RH Ponto (Ahgora) · <span class="muted">${esc(sync)}</span></p>
           </div>
-          <div class="row">${ADMIN ? `<button class="btn sm" id="btnSync" ${S.sincronizando ? "disabled" : ""} title="${mesAtual ? "Busca as batidas de hoje (poucos segundos)" : "Busca o mês escolhido inteiro"}">${S.sincronizando ? (S.sincronizando === "completo" ? "Atualizando o mês… (até 1 min)" : "Atualizando…") : "↻ Atualizar agora"}</button>
+          <div class="row">${PODE_EXPORTAR && c ? `<div class="exp"><button class="btn ghost sm" id="btnXlsx" ${S.exportando ? "disabled" : ""}>⬇ Excel</button><button class="btn ghost sm" id="btnPdf" ${S.exportando ? "disabled" : ""}>⬇ PDF</button></div>` : ""}${ADMIN ? `<button class="btn sm" id="btnSync" ${S.sincronizando ? "disabled" : ""} title="${mesAtual ? "Busca as batidas de hoje (poucos segundos)" : "Busca o mês escolhido inteiro"}">${S.sincronizando ? (S.sincronizando === "completo" ? "Atualizando o mês… (até 1 min)" : "Atualizando…") : "↻ Atualizar agora"}</button>
             ${mesAtual ? `<button class="btn ghost sm" id="btnSync2" ${S.sincronizando ? "disabled" : ""} title="Refaz o mês inteiro, os totais e os afastamentos. Leva cerca de 1 minuto e já roda sozinha a cada hora.">Atualizar o mês inteiro</button>` : ""}` : ""}</div>
         </div>
         <div class="pt-toolbar">
@@ -403,15 +664,16 @@
           <button type="button" data-kpi="he" class="kpi${S.kpi === "he" ? " sel" : ""}"><div class="l">Hora extra no mês</div><div class="v">${fmtH(c.heTotal)}</div><div class="s">${c.comHE.length} funcionário(s)</div></button>
           <button type="button" data-kpi="excesso" class="kpi ${c.excesso.length ? "bad" : "ok"}${S.kpi === "excesso" ? " sel" : ""}"><div class="l">Excesso de hora extra</div><div class="v">${fmtInt(c.excesso.length)}</div><div class="s">acima de ${S.limiteHE}h no mês</div></button>
           <button type="button" data-kpi="neg" class="kpi ${c.saldoNeg.length ? "bad" : "ok"}${S.kpi === "neg" ? " sel" : ""}"><div class="l">Banco de horas negativo</div><div class="v">${fmtInt(c.saldoNeg.length)}</div><div class="s">${c.saldoNeg.length ? fmtH(c.saldoNegTotal) + " somados" : "ninguém com saldo negativo"}</div></button>
+          ${c.temOnde ? `<button type="button" data-kpi="casa" class="kpi ${c.casaNoDia.size ? "warn" : "ok"}${S.kpi === "casa" ? " sel" : ""}"><div class="l">Bateram em casa ${ehHoje ? "hoje" : "no dia"}</div><div class="v">${fmtInt(c.casaNoDia.size)}</div><div class="s">a até ${fmtInt(S.raio)} m do endereço</div></button>` : ""}
           <button type="button" data-kpi="ocorr" class="kpi ${c.ocorr.length ? "warn" : "ok"}${S.kpi === "ocorr" ? " sel" : ""}"><div class="l">Faltas e atrasos</div><div class="v">${fmtInt(c.ocorr.length)}</div><div class="s">funcionário(s) com ocorrência</div></button>
         </div>
         <h2 class="sec">Funcionários que bateram ponto por dia <small>(toque num dia para ver o detalhe)</small></h2>
         ${grafico(c)}
         <div class="abas" role="tablist">
-          ${[["dia", "Quem bateu e quem não bateu", ""], ["batidas", "Dia e hora das batidas", c.doDia.length], ["func", "Ponto diário por funcionário", ""], ["impares", "Batidas ímpares", c.diasImpares], ["he", "Hora extra", c.excesso.length ? c.excesso.length + " em excesso" : c.comHE.length], ["neg", "Horas negativas", c.negativos.length], ["ocorr", "Faltas e atrasos", c.ocorr.length], ...(ADMIN ? [["cfg", "Vínculos e alertas", ""]] : [])]
+          ${[["dia", "Quem bateu e quem não bateu", ""], ["batidas", "Dia e hora das batidas", c.doDia.length], ["func", "Ponto diário por funcionário", ""], ["impares", "Batidas ímpares", c.diasImpares], ["he", "Hora extra", c.excesso.length ? c.excesso.length + " em excesso" : c.comHE.length], ["neg", "Horas negativas", c.negativos.length], ["ocorr", "Faltas e atrasos", c.ocorr.length], ...(ADMIN ? [["end", "Endereços", S.enderecos.length || ""], ["cfg", "Vínculos e alertas", ""]] : [])]
             .map(([k, n, q]) => `<button type="button" role="tab" aria-selected="${S.aba === k}" data-aba="${k}" class="${S.aba === k ? "on" : ""}">${n}${q !== "" ? ` <em>(${q})</em>` : ""}</button>`).join("")}
         </div>
-        ${({ dia: abaDia, batidas: abaBatidas, func: abaFunc, impares: abaImpares, he: abaHE, neg: abaNeg, ocorr: abaOcorr, cfg: abaCfg }[S.aba] || abaDia)(c)}
+        ${({ dia: abaDia, batidas: abaBatidas, func: abaFunc, impares: abaImpares, he: abaHE, neg: abaNeg, ocorr: abaOcorr, cfg: abaCfg, end: abaEnd }[S.aba] || abaDia)(c)}
         ${!c.temTotais ? `<p class="nota">O Ahgora ainda não devolveu totais apurados para este mês; hora extra, horas negativas e faltas ficam vazias.</p>` : ""}` : ""}
       </div>
     </div>`;
@@ -421,6 +683,19 @@
     on("btnSync", "onclick", () => sincronizar(mesAtual ? "rapido" : "completo"));
     on("btnSync2", "onclick", () => sincronizar("completo"));
     on("fFunc", "onchange", (e) => { S.funcSel = e.target.value; render(); });
+    on("btnXlsx", "onclick", () => exportar("xlsx"));
+    on("btnPdf", "onclick", () => exportar("pdf"));
+    on("eArq", "onchange", (e) => { const f = e.target.files && e.target.files[0]; if (f) enviarEnderecos(f); });
+    on("eModelo", "onclick", baixarModelo);
+    on("eGeo", "onclick", localizarEnderecos);
+    on("eParar", "onclick", () => { if (S.geo) S.geo.parar = true; });
+    on("eRaioSalvar", "onclick", async () => {
+      const r = Math.max(20, Math.min(5000, Number(el("eRaio").value) || 150));
+      const { error } = await sb.rpc("ponto_raio_gravar", { p_raio: r });
+      if (error) S.erro = "Não foi possível salvar o raio: " + error.message; else { S.raio = r; S.erro = ""; if (Mix.toast) Mix.toast("Raio salvo"); }
+      render();
+    });
+    root.querySelectorAll("input.ll").forEach((x) => x.onchange = () => definirPonto(x.dataset.ll, x.value));
     on("cSalvar", "onclick", async () => {
       const ativos = el("cAtivo").value === "1", tol = Math.max(0, Math.min(240, Number(el("cTol").value) || 0));
       const { error } = await sb.rpc("ponto_config_gravar", { p_alertas_ativos: ativos, p_tolerancia_min: tol });
@@ -442,8 +717,9 @@
     root.querySelectorAll("[data-aba]").forEach((b) => b.onclick = () => { S.aba = b.dataset.aba; S.kpi = ""; S.heSoExcesso = false; render(); });
     // Cartões: abrem o detalhe correspondente e rolam a tela até ele.
     const DESTINO = { func: ["func", "secFunc"], bateu: ["dia", "secBateu"], nao: ["dia", "secNao"], batidas: ["batidas", "secBatidas"], impares: ["impares", "secImpares"],
-      he: ["he", "secHE"], excesso: ["he", "secHE"], neg: ["neg", "secNeg"], ocorr: ["ocorr", "secOcorr"] };
-    root.querySelectorAll("[data-kpi]").forEach((b) => b.onclick = () => { const k = b.dataset.kpi; S.kpi = k; S.aba = DESTINO[k][0]; S.heSoExcesso = k === "excesso"; S.alvo = DESTINO[k][1]; render(); });
+      he: ["he", "secHE"], excesso: ["he", "secHE"], casa: ["batidas", "secBatidas"], neg: ["neg", "secNeg"], ocorr: ["ocorr", "secOcorr"] };
+    root.querySelectorAll("[data-kpi]").forEach((b) => b.onclick = () => { const k = b.dataset.kpi; S.kpi = k; S.aba = DESTINO[k][0]; S.heSoExcesso = k === "excesso"; S.filtroOnde = k === "casa" ? "casa" : ""; S.alvo = DESTINO[k][1]; render(); });
+    root.querySelectorAll("[data-onde]").forEach((b) => b.onclick = () => { S.filtroOnde = b.dataset.onde; S.kpi = S.filtroOnde === "casa" ? "casa" : "batidas"; render(); });
     root.querySelectorAll("[data-he]").forEach((b) => b.onclick = () => { S.heSoExcesso = b.dataset.he === "1"; S.kpi = S.heSoExcesso ? "excesso" : "he"; render(); });
     root.querySelectorAll("[data-func]").forEach((a) => a.onclick = (e) => { e.preventDefault(); S.funcSel = a.dataset.func; S.aba = "func"; S.kpi = ""; S.alvo = "secFunc"; render(); });
     if (S.alvo) { const t = el(S.alvo); S.alvo = ""; if (t) { t.scrollIntoView({ behavior: "smooth", block: "start" }); t.classList.add("pisca"); } }

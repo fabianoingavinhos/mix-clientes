@@ -199,6 +199,63 @@ grant execute on function public.ponto_config_gravar(boolean, integer) to authen
 grant execute on function public.ponto_vincular(uuid, text) to authenticated;
 
 -- ------------------------------------------------------------
+-- ENDEREÇO DOS FUNCIONÁRIOS: a batida foi em casa ou em rota?
+--
+-- O administrador sobe uma planilha com o endereço de cada funcionário. O endereço e
+-- o ponto no mapa ficam visíveis só para o administrador; os demais perfis recebem
+-- apenas a distância de cada batida até a casa (função ponto_onde).
+-- ------------------------------------------------------------
+create table if not exists public.ponto_enderecos (
+  matricula      text primary key,
+  endereco       text,
+  lat            double precision,
+  lng            double precision,
+  situacao       text not null default 'pendente' check (situacao in ('pendente','localizado','nao_encontrado','manual')),
+  atualizado_em  timestamptz not null default now()
+);
+alter table public.ponto_enderecos enable row level security;
+drop policy if exists ponto_enderecos_admin on public.ponto_enderecos;
+create policy ponto_enderecos_admin on public.ponto_enderecos for all to authenticated
+  using ((select public.is_admin())) with check ((select public.is_admin()));
+
+-- Raio (em metros) em volta do endereço que conta como "em casa".
+alter table public.ponto_config add column if not exists raio_casa_m integer not null default 150;
+
+create or replace function public.ponto_raio_ler()
+returns integer
+language sql stable security definer set search_path = public
+as $$ select c.raio_casa_m from public.ponto_config c where c.id = 1; $$;
+
+create or replace function public.ponto_raio_gravar(p_raio integer)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+begin
+  if not public.is_admin() then raise exception 'Acesso negado'; end if;
+  update public.ponto_config set raio_casa_m = greatest(20, least(5000, p_raio)) where id = 1;
+end $$;
+
+-- Distância (m) de cada batida com localização até o endereço do funcionário, só para
+-- as batidas que quem chama pode ver. Devolve [[pis, data, "HH:MM", metros], ...].
+create or replace function public.ponto_onde(p_ini date, p_fim date)
+returns jsonb
+language sql stable security definer set search_path = public
+as $$
+  select coalesce(jsonb_agg(jsonb_build_array(b.pis, b.data, to_char(b.hora, 'HH24:MI'),
+           round(2 * 6371000 * asin(least(1, sqrt(
+             power(sin(radians(b.lat - e.lat) / 2), 2)
+             + cos(radians(e.lat)) * cos(radians(b.lat)) * power(sin(radians(b.lng - e.lng) / 2), 2)))))::integer)), '[]'::jsonb)
+  from public.ponto_batidas b
+  join public.ponto_funcionarios f on f.pis = b.pis
+  join public.ponto_enderecos e on e.matricula = f.matricula and e.lat is not null and e.lng is not null
+  where b.data between p_ini and p_fim and b.lat is not null and b.lng is not null
+    and (public.is_admin() or b.pis in (select public.ponto_pis_visiveis()));
+$$;
+grant execute on function public.ponto_raio_ler() to authenticated;
+grant execute on function public.ponto_raio_gravar(integer) to authenticated;
+grant execute on function public.ponto_onde(date, date) to authenticated;
+
+-- ------------------------------------------------------------
 -- ALERTA DE QUEM NÃO BATEU O PONTO
 --
 -- O Ahgora informa a escala e a jornada de cada dia, mas não o horário de entrada.

@@ -168,4 +168,14 @@ Depois do horário habitual de entrada mais a tolerância (15 min por padrão, a
 - O turno noturno (entrada antes das 4h) fica fora do alerta.
 - Se mais da metade de quem já deveria ter entrado está sem batida, a rodada não avisa ninguém (feriado ou falha na leitura do relógio).
 
+### Local da batida: em casa ou em rota
+
+Cada batida guarda a localização e o aparelho informados pelo Ahgora. Os horários abrem o Google Maps no ponto da batida, e a coluna **Origem** diz se o aparelho é um celular (usado por uma pessoa só no mês) ou um ponto compartilhado.
+
+Em **Controle de ponto → Endereços** o administrador sobe a planilha com o endereço de cada funcionário (há um modelo para baixar, já com as matrículas). O endereço vira um ponto no mapa pelo OpenStreetMap (só o texto do endereço é enviado) ou pela latitude e longitude informadas na planilha. Batida a até 150 m do endereço (raio ajustável) aparece como **em casa**; mais longe, como **em rota**. O endereço fica visível só para o administrador.
+
+### Exportação
+
+Os botões **Excel** e **PDF** levam o que está na tela: os indicadores e a tabela da aba aberta, com os filtros aplicados. Seguem a mesma regra de proteção de dados das outras telas (vendedor e supervisor não exportam, salvo se liberados no `config.js`).
+
 Se a chave SOAP for trocada no Pontoweb, basta atualizar o segredo `AHGORA_SOAP_KEY`.
