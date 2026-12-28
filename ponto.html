@@ -87,6 +87,32 @@
   .hist .dias button.vazio .n { color:var(--muted); font-weight:400; }
   @media (max-width: 900px) { .hist { grid-template-columns:repeat(2, minmax(0, 1fr)); } }
   @media (max-width: 480px) { .hist { grid-template-columns:1fr; } }
+  .per { position:relative; }
+  .per-btn { height:38px; padding:0 12px; border:1px solid var(--line); border-radius:8px; background:#fff; color:var(--ink); font:inherit; cursor:pointer; white-space:nowrap; text-align:left; min-width:210px; }
+  .per-btn:hover, .per-btn.on { border-color:var(--brand); }
+  .per-pop { position:absolute; z-index:40; top:calc(100% + 6px); left:0; background:#fff; border:1px solid var(--line); border-radius:12px; box-shadow:0 12px 32px rgba(0,0,0,.16); padding:12px; display:flex; gap:14px; flex-wrap:wrap; width:max-content; max-width:calc(100vw - 48px); color:var(--ink); }
+  .per-pre { display:flex; flex-direction:column; gap:4px; min-width:140px; }
+  .per-pre button { border:0; background:none; text-align:left; padding:6px 8px; border-radius:6px; font:inherit; font-size:13px; cursor:pointer; color:var(--ink); }
+  .per-pre button:hover { background:var(--brand-soft, #f6eef0); }
+  .per-cal { width:266px; }
+  .per-cal .cab { display:flex; align-items:center; justify-content:space-between; font-weight:700; font-size:14px; margin-bottom:6px; }
+  .per-cal .cab span::first-letter { text-transform:uppercase; }
+  .per-cal .cab button { border:1px solid var(--line); background:#fff; border-radius:6px; width:30px; height:28px; cursor:pointer; font:inherit; }
+  .per-cal .grade { display:grid; grid-template-columns:repeat(7, 38px); }
+  .per-cal .grade span { text-align:center; font-size:11px; color:var(--muted); padding:2px 0 4px; }
+  .per-cal .grade button { height:34px; border:0; background:none; font:inherit; font-size:13px; cursor:pointer; color:var(--ink); border-radius:0; padding:0; }
+  .per-cal .grade button:hover:not(:disabled) { background:var(--brand-soft, #f6eef0); }
+  .per-cal .grade button.meio { background:var(--brand-soft, #f6eef0); }
+  .per-cal .grade button.ponta, .per-cal .grade button.ponta:hover:not(:disabled) { background:var(--brand); color:#fff; border-radius:6px; font-weight:700; }
+  .per-cal .grade button.hj { outline:1px solid var(--brand-2, var(--brand)); outline-offset:-2px; border-radius:6px; }
+  .per-cal .grade button:disabled { color:var(--line); cursor:default; }
+  .per-pe { display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap; margin-top:10px; }
+  .per-pe label { font-size:12px; color:var(--muted); display:flex; flex-direction:column; gap:2px; }
+  .per-pe input { height:34px; padding:0 8px; border:1px solid var(--line); border-radius:8px; font:inherit; min-width:0; width:128px; }
+  .per-res { font-size:12.5px; color:var(--muted); margin:8px 0 0; }
+  .per-res.erro { color:#b3261e; }
+  .per-acoes { display:flex; gap:8px; justify-content:flex-end; margin-top:10px; }
+  @media (max-width: 560px) { .per-pre { flex-direction:row; flex-wrap:wrap; width:266px; min-width:0; } .per-pre button { flex:1 1 45%; } }
   tr.semana td { background: var(--brand-soft, #f6eef0); font-size: 12.5px; border-top: 2px solid var(--line, #e5e7eb); }
 </style>
 </head>
@@ -156,7 +182,7 @@
   const semanaDe = (iso) => { const d = new Date(iso + "T12:00:00"), k = (d.getDay() + 6) % 7; d.setDate(d.getDate() - k); const f = (x) => x.getFullYear() + "-" + p2(x.getMonth() + 1) + "-" + p2(x.getDate()); const ini = f(d); d.setDate(d.getDate() + 6); return [ini, f(d)]; };
   const LIMITE_SEMANA = 44 * 60; // jornada semanal máxima (Constituição, art. 7º, XIII)
   const S = {
-    mes: hoje.slice(0, 7), dia: hoje, dep: "", q: "", rel: null, relDia: "", relOcupado: "", relConfirma: false, hist: null, histAberto: LS.get("mix.ponto.hist", "1") === "1", carregandoHist: false, aba: GESTOR ? "dia" : "func", funcSel: p.ponto_matricula || "", kpi: "", heSoExcesso: false, alvo: "",
+    ini: hoje.slice(0, 8) + "01", fim: hoje, dia: hoje, per: null, carregado: null, dep: "", q: "", rel: null, relDia: "", relOcupado: "", relConfirma: false, hist: null, histAberto: LS.get("mix.ponto.hist", "1") === "1", carregandoHist: false, aba: GESTOR ? "dia" : "func", funcSel: p.ponto_matricula || "", kpi: "", heSoExcesso: false, alvo: "",
     usuarios: [], cfg: null, onde: new Map(), raio: 150, enderecos: [], filtroOnde: "", geo: null, envio: "", exportando: "", jorAberto: false, escala: new Map(), legalTipo: "", legalSoDia: false, jornadas: new Map(), alertasHoje: [],
     grafico: LS.get("mix.ponto.grafico", "1") === "1",
     minIntervalo: Math.max(15, Number(LS.get("mix.ponto.minIntervalo", "60")) || 60), curtas: LS.get("mix.ponto.curtas", "0") === "1",
@@ -164,15 +190,24 @@
     func: [], bat: [], res: new Map(), sync: null, erro: "", carregando: true, sincronizando: false
   };
 
+  // Período escolhido (S.ini a S.fim). "S.mes" continua existindo: é o mês do fim do período, usado nos totais
+  // do Ahgora (hora extra, banco, faltas), que só existem por mês. Atribuir S.mes escolhe o mês inteiro.
+  const ultimoDia = (m) => { const [a, b] = m.split("-").map(Number); return m + "-" + p2(new Date(a, b, 0).getDate()); };
+  const maisDia = (iso, n) => { const d = new Date(iso + "T12:00:00"); d.setDate(d.getDate() + n); return d.getFullYear() + "-" + p2(d.getMonth() + 1) + "-" + p2(d.getDate()); };
+  Object.defineProperty(S, "mes", { get() { return S.fim.slice(0, 7); }, set(m) { S.ini = m + "-01"; S.fim = ultimoDia(m) > hoje && m <= hoje.slice(0, 7) ? hoje : ultimoDia(m); } });
+  const noPer = (d) => d >= S.ini && d <= S.fim;
+  const diasPer = () => { const out = []; for (let d = S.ini; d <= S.fim && out.length < 400; d = maisDia(d, 1)) out.push(d); return out; };
+  const txtPer = () => S.ini === S.fim ? dataBR(S.ini) : dataBR(S.ini) + " a " + dataBR(S.fim);
+  const MAX_DIAS = 93;
   async function carregar(silencioso) {
     if (!silencioso) { S.carregando = true; S.erro = ""; render(); }
     try {
-      const [ano, mes] = S.mes.split("-").map(Number);
-      const ini = S.mes + "-01", fim = S.mes + "-" + p2(new Date(ano, mes, 0).getDate());
+      // carrega os meses inteiros que cobrem o período: os alertas legais e a semana precisam do contexto em volta
+      const ini = S.ini.slice(0, 8) + "01", fim = ultimoDia(S.fim.slice(0, 7)), mesTotais = S.mes;
       const [func, bat, res, sync] = await Promise.all([
         tudo("ponto_funcionarios", "pis,matricula,nome,departamento,cargo,demissao,ativo", (q) => q.order("nome").order("pis")),
         tudo("ponto_batidas", "pis,data,hora,lat,lng,nrep", (q) => q.gte("data", ini).lte("data", fim).order("data").order("hora").order("pis")),
-        tudo("ponto_resultados", "matricula,nome,valor", (q) => q.eq("competencia", ini).order("matricula").order("nome")),
+        tudo("ponto_resultados", "matricula,nome,valor", (q) => q.eq("competencia", mesTotais + "-01").order("matricula").order("nome")),
         sb.from("ponto_sync").select("*").eq("id", 1).maybeSingle()
       ]);
       if (ADMIN) { // só o administrador enxerga os usuários do app
@@ -198,7 +233,8 @@
       for (const r of res) { if (!S.res.has(r.matricula)) S.res.set(r.matricula, {}); S.res.get(r.matricula)[r.nome] = r.valor; }
       S.sync = sync.data || null;
       // dia em foco: hoje se for o mês atual; senão o último dia com batida
-      if (S.dia.slice(0, 7) !== S.mes) S.dia = S.bat.length ? S.bat[S.bat.length - 1].data : ini;
+      S.carregado = { ini, fim, mes: mesTotais };
+      if (!noPer(S.dia)) { const np = S.bat.filter((b) => noPer(b.data)); S.dia = np.length ? np[np.length - 1].data : S.fim; }
     } catch (e) {
       if (silencioso) return; // a atualização automática não troca a tela por um erro passageiro
       S.erro = /ponto_|relation|schema cache/i.test(e.message || "")
@@ -244,7 +280,7 @@
     if (!od.error && Array.isArray(od.data)) for (const [pis, data, hora, m] of od.data) S.onde.set(pis + "|" + data + "|" + hora, m);
     if (!ra.error && Number(ra.data) > 0) S.raio = Number(ra.data);
   }
-  const periodo = () => { const [ano, mes] = S.mes.split("-").map(Number); return [S.mes + "-01", S.mes + "-" + p2(new Date(ano, mes, 0).getDate())]; };
+  const periodo = () => [S.ini.slice(0, 8) + "01", ultimoDia(S.fim.slice(0, 7))];
 
   async function sincronizar(modo) {
     if (S.sincronizando) return;
@@ -286,14 +322,13 @@
     for (const b of bat) {
       if (b.lat != null && b.lng != null) localDe.set(b.pis + "|" + b.data + "|" + b.hora, [b.lat, b.lng]);
       if (b.nrep) { const kd = b.pis + "|" + b.data; if (!aparelhosDia.has(kd)) aparelhosDia.set(kd, new Set()); aparelhosDia.get(kd).add(b.nrep); }
-      if (!porDia.has(b.data)) porDia.set(b.data, { batidas: 0, pessoas: new Set() });
-      const d = porDia.get(b.data); d.batidas++; d.pessoas.add(b.pis);
+      if (noPer(b.data)) { if (!porDia.has(b.data)) porDia.set(b.data, { batidas: 0, pessoas: new Set() }); const d = porDia.get(b.data); d.batidas++; d.pessoas.add(b.pis); }
       const k = b.pis + "|" + b.data;
       if (!pessoaDia.has(k)) pessoaDia.set(k, []);
       pessoaDia.get(k).push(b.hora);
     }
     const impares = [];
-    for (const [k, hs] of pessoaDia) if (hs.length % 2 && k.slice(-10) !== hoje) impares.push({ f: quem(k.slice(0, -11)), d: k.slice(-10), hs });
+    for (const [k, hs] of pessoaDia) if (hs.length % 2 && k.slice(-10) !== hoje && noPer(k.slice(-10))) impares.push({ f: quem(k.slice(0, -11)), d: k.slice(-10), hs });
     impares.sort((a, b) => b.d.localeCompare(a.d) || a.f.nome.localeCompare(b.f.nome, "pt"));
     const diasImpares = impares.length;
 
@@ -330,7 +365,7 @@
       .sort((a, b) => Math.min(a.saldo ?? 0, a.bancoMes ?? 0, a.negMes ?? 0) - Math.min(b.saldo ?? 0, b.bancoMes ?? 0, b.negMes ?? 0));
     const saldoNeg = linhas.filter((l) => (l.saldo || 0) < 0);
     const ocorr = linhas.filter((l) => l.falta || l.atraso || l.dsrDesc).sort((a, b) => a.f.nome.localeCompare(b.f.nome, "pt"));
-    return { ativos, bat, porDia, diasImpares, impares, doDia, bateram, ativosQueBateram, naoBateram, linhas, porMat, nomesHE: [...nomesHE].sort(),
+    return { ativos, bat: bat.filter((b) => noPer(b.data)), porDia, diasImpares, impares, doDia, bateram, ativosQueBateram, naoBateram, linhas, porMat, nomesHE: [...nomesHE].sort(),
       comHE, excesso, negativos, saldoNeg, ocorr, quem,
       heTotal: comHE.reduce((s, l) => s + l.heTotal, 0), saldoNegTotal: saldoNeg.reduce((s, l) => s + l.saldo, 0),
       temTotais: S.res.size > 0, pessoaDia, localDe, usoAparelho, aparelhosDia, temOnde, emCasa, casaNoDia };
@@ -355,15 +390,14 @@
   const nomeF = (f) => f && f.ativo && f.matricula ? `<a class="func" href="#" data-func="${esc(f.matricula)}" title="Ver o ponto diário de ${esc(f.nome)}">${esc(f.nome)}</a>` : esc(f ? f.nome : "");
 
   function grafico(c) {
-    const [ano, mes] = S.mes.split("-").map(Number), n = new Date(ano, mes, 0).getDate();
-    const dias = Array.from({ length: n }, (_, i) => S.mes + "-" + p2(i + 1));
+    const dias = diasPer(), muitos = dias.length > 45;
     const max = Math.max(1, ...dias.map((d) => (c.porDia.get(d) || { pessoas: new Set() }).pessoas.size));
     return `<div class="dias" role="group" aria-label="Funcionários que bateram ponto por dia">${dias.map((d) => {
       const x = c.porDia.get(d), pes = x ? x.pessoas.size : 0, bt = x ? x.batidas : 0, ds = diaSemana(d);
       return `<button type="button" data-dia="${d}" class="${d === S.dia ? "on" : ""}${ds === 0 || ds === 6 ? " fds" : ""}" title="${dataBR(d)} (${DIAS[ds]}): ${pes} funcionário(s), ${bt} batida(s)" aria-label="${dataBR(d)}, ${DIAS[ds]}: ${pes} funcionários, ${bt} batidas">
         <span class="n">${pes || ""}</span><span class="b" style="height:${Math.round(pes / max * 100)}%"></span></button>`;
     }).join("")}</div>
-    <div class="dias-x">${dias.map((d) => `<span class="${d === S.dia ? "on" : ""}">${+d.slice(8)}</span>`).join("")}</div>`;
+    <div class="dias-x">${dias.map((d) => `<span class="${d === S.dia ? "on" : ""}">${!muitos || +d.slice(8) === 1 || +d.slice(8) % 5 === 0 || d === S.dia ? +d.slice(8) : ""}</span>`).join("")}</div>`;
   }
 
   // Quatro gráficos pequenos, um por indicador (as escalas são diferentes), com os mesmos 6 meses.
@@ -433,7 +467,7 @@
   function abaImpares(c) {
     const l = c.impares.map((x) => `<tr><td data-l="Dia" class="horas">${dataBR(x.d)}</td><td data-l="Dia da semana">${DIAS[diaSemana(x.d)]}</td><td data-l="Funcionário">${nomeF(x.f)}</td>
       <td data-l="Departamento">${esc(x.f.departamento || "—")}</td><td data-l="Batidas" class="horas">${horas(c, x.f.pis, x.d, x.hs)}</td><td data-l="Origem">${origemDia(c, x.f.pis, x.d)}</td><td data-l="Qtd." class="num">${x.hs.length}</td></tr>`);
-    return `<h2 class="sec alvo" id="secImpares">Batidas ímpares no mês <small>(${c.impares.length} dias de funcionário, sem contar hoje)</small></h2>
+    return `<h2 class="sec alvo" id="secImpares">Batidas ímpares no período <small>(${c.impares.length} dias de funcionário, sem contar hoje)</small></h2>
       ${tabela([["Dia"], ["Dia da semana"], ["Funcionário"], ["Departamento"], ["Batidas"], ["Origem"], ["Qtd.", "num"]], l, "Nenhum dia com número ímpar de batidas.")}
       <p class="nota">Número ímpar de batidas costuma indicar uma marcação esquecida (entrada, saída ou intervalo).</p>`;
   }
@@ -456,15 +490,16 @@
     const f = lista.find((x) => x.matricula === S.funcSel) || lista[0];
     const l = c.porMat.get(f.pis) || {};
     const r = S.res.get(f.matricula) || {};
-    const [ano, mes] = S.mes.split("-").map(Number), n = new Date(ano, mes, 0).getDate();
+    const diasP = diasPer(), n = diasP.length;
     let comBatida = 0, impares = 0, mesMin = 0, semMin = 0, semDias = 0, semIni = null;
     const fechaSemana = (fim) => { const t = `<tr class="semana"><td data-l="Dia"><b>Total da semana</b></td><td data-l="Período"><b>${dataBR(semIni).slice(0, 5)} a ${dataBR(fim).slice(0, 5)}</b></td><td data-l="Dias">${semDias} dia(s) com batida</td><td></td>${c.temOnde ? "<td></td>" : ""}<td></td><td data-l="Trabalhado" class="num horas"><b>${fmtH(semMin)}</b></td><td>${semMin > LIMITE_SEMANA ? `<span class="badge bad">acima de 44h</span>` : ""}</td></tr>`; semMin = 0; semDias = 0; semIni = null; return t; };
     const [semSelIni, semSelFim] = semanaDe(S.dia); let semSel = 0;
-    const linhas = Array.from({ length: n }, (_, i) => S.mes + "-" + p2(i + 1)).flatMap((d, i) => {
+    for (let d = semSelIni; d <= semSelFim; d = maisDia(d, 1)) { const t = trabDia(c.pessoaDia.get(f.pis + "|" + d) || [], d); if (t && t.min != null) semSel += t.min; }
+    const linhas = diasP.flatMap((d, i) => {
       const hs = c.pessoaDia.get(f.pis + "|" + d) || [], ds = diaSemana(d), futuro = d > hoje;
       const t = trabDia(hs, d);
       if (semIni == null) semIni = d;
-      if (t && t.min != null) { mesMin += t.min; semMin += t.min; if (d >= semSelIni && d <= semSelFim) semSel += t.min; }
+      if (t && t.min != null) { mesMin += t.min; semMin += t.min; }
       if (hs.length) semDias++;
       if (hs.length) comBatida++;
       if (hs.length % 2 && d !== hoje) impares++;
@@ -480,17 +515,17 @@
       ${lista.length > 1 ? `<div class="pt-toolbar" style="margin-top:0"><label>Funcionário<select id="fFunc">${lista.map((x) => `<option value="${esc(x.matricula)}"${x.matricula === f.matricula ? " selected" : ""}>${esc(x.nome)}</option>`).join("")}</select></label></div>` : ""}
       <p class="sub" style="margin:4px 0 0"><b>${esc(f.nome)}</b> · ${esc(f.departamento || "sem departamento")}${f.cargo ? " · " + esc(f.cargo) : ""}</p>
       <div class="kpis">
-        <div class="kpi"><div class="l">Dias com batida</div><div class="v">${comBatida}</div><div class="s">em ${esc(S.mes.slice(5))}/${esc(S.mes.slice(0, 4))}</div></div>
+        <div class="kpi"><div class="l">Dias com batida</div><div class="v">${comBatida}</div><div class="s">de ${n} dia(s) do período</div></div>
         <div class="kpi ${impares ? "warn" : "ok"}"><div class="l">Batidas ímpares</div><div class="v">${impares}</div><div class="s">dias com marcação faltando</div></div>
         <div class="kpi"><div class="l">Trabalhado em ${dataBR(S.dia).slice(0, 5)}</div><div class="v">${tDia && tDia.min != null ? fmtH(tDia.min) : "—"}</div><div class="s">${tDia && tDia.andamento ? "em jornada, contado até agora" : tDia && tDia.parcial ? "marcação faltando" : "pelas batidas do dia"}</div></div>
         <div class="kpi ${semSel > LIMITE_SEMANA ? "bad" : ""}"><div class="l">Trabalhado na semana</div><div class="v">${fmtH(semSel)}</div><div class="s">${dataBR(semSelIni).slice(0, 5)} a ${dataBR(semSelFim).slice(0, 5)}${semSel > LIMITE_SEMANA ? " · acima de 44h" : ""}</div></div>
-        <div class="kpi"><div class="l">Trabalhado no mês</div><div class="v">${fmtH(mesMin)}</div><div class="s">Ahgora: ${esc(v(/^horas trabalhadas$/i) || "—")} · previstas: ${esc(v(/^horas previstas$/i) || "—")}</div></div>
+        <div class="kpi"><div class="l">Trabalhado no período</div><div class="v">${fmtH(mesMin)}</div><div class="s">Ahgora: ${esc(v(/^horas trabalhadas$/i) || "—")} · previstas: ${esc(v(/^horas previstas$/i) || "—")}</div></div>
         <div class="kpi"><div class="l">Hora extra</div><div class="v">${l.heTotal ? fmtH(l.heTotal) : "—"}</div><div class="s">no mês</div></div>
         <div class="kpi ${(l.saldo || 0) < 0 ? "bad" : ""}"><div class="l">Saldo do banco</div><div class="v">${fmtH(l.saldo ?? null)}</div><div class="s">banco no mês: ${fmtH(l.bancoMes ?? null)}</div></div>
         <div class="kpi ${l.falta || l.atraso ? "warn" : ""}"><div class="l">Faltas e atrasos</div><div class="v">${esc(l.falta || "—")}</div><div class="s">atrasos: ${esc(l.atraso || "—")}</div></div>
       </div>
       ${tabela([["Dia"], ["Dia da semana"], ["Batidas"], ["Origem"], ...(c.temOnde ? [["Onde bateu"]] : []), ["Qtd.", "num"], ["Trabalhado", "num"], ["Situação"]], linhas, "")}
-      <p class="nota">Horas trabalhadas calculadas pelas batidas (entrada e saída aos pares). Dia com marcação faltando conta só os pares completos; jornada que vira a noite não é somada. Quem não bate o intervalo tem o intervalo contado como trabalhado. A semana vai de segunda a domingo e considera só os dias deste mês. O total oficial do mês é o do Ahgora.</p>`;
+      <p class="nota">Horas trabalhadas calculadas pelas batidas (entrada e saída aos pares). Dia com marcação faltando conta só os pares completos; jornada que vira a noite não é somada. Quem não bate o intervalo tem o intervalo contado como trabalhado. O total de cada semana soma só os dias do período escolhido. O total oficial do mês é o do Ahgora.</p>`;
   }
 
   // Horas trabalhadas de todos: no dia escolhido, na semana dele e no mês.
@@ -503,24 +538,25 @@
         const d = k.slice(-10), t = trabDia(hs, d);
         if (d === S.dia) dia = t;
         if (!t || t.min == null) continue;
-        dias++; mes += t.min; if (t.parcial) falha++;
         if (d >= ini && d <= fim) sem += t.min;
+        if (!noPer(d)) continue;
+        dias++; mes += t.min; if (t.parcial) falha++;
       }
       const r = S.res.get(f.matricula) || {}; let oficial = null; for (const n in r) if (/^horas trabalhadas$/i.test(n)) oficial = r[n];
       return { f, dia, sem, mes, dias, falha, oficial };
-    }).filter((l) => l.dias).sort((a, b) => b.sem - a.sem || b.mes - a.mes || a.f.nome.localeCompare(b.f.nome, "pt"));
+    }).filter((l) => l.dias || l.sem).sort((a, b) => b.sem - a.sem || b.mes - a.mes || a.f.nome.localeCompare(b.f.nome, "pt"));
     const acima = linhas.filter((l) => l.sem > LIMITE_SEMANA).length;
     const tr = linhas.map((l) => `<tr><td data-l="Funcionário">${nomeF(l.f)}</td><td data-l="Departamento">${esc(l.f.departamento || "—")}</td>
       <td data-l="No dia" class="num horas">${seloTrab(l.dia)}</td>
       <td data-l="Na semana" class="num horas">${fmtH(l.sem)}${l.sem > LIMITE_SEMANA ? ` <span class="badge bad">acima de 44h</span>` : ""}</td>
-      <td data-l="No mês" class="num horas">${fmtH(l.mes)}</td><td data-l="Dias" class="num">${l.dias}</td>
-      <td data-l="Média por dia" class="num horas">${fmtH(Math.round(l.mes / l.dias))}</td>
+      <td data-l="No período" class="num horas">${fmtH(l.mes)}</td><td data-l="Dias" class="num">${l.dias}</td>
+      <td data-l="Média por dia" class="num horas">${l.dias ? fmtH(Math.round(l.mes / l.dias)) : "—"}</td>
       <td data-l="Mês no Ahgora" class="num horas">${esc(l.oficial || "—")}</td>
       <td data-l="Marcação faltando" class="num">${l.falha ? `<span class="badge warn">${l.falha} dia(s)</span>` : ""}</td></tr>`);
     return `<h2 class="sec alvo" id="secHoras">Horas trabalhadas <small>(${linhas.length} funcionário(s)${acima ? ` · ${acima} acima de 44h na semana` : ""})</small></h2>
-      <p class="sub" style="margin:4px 0 8px">Dia <b>${dataBR(S.dia)}</b> · semana de <b>${dataBR(ini).slice(0, 5)} a ${dataBR(fim).slice(0, 5)}</b> · mês <b>${esc(S.mes.slice(5))}/${esc(S.mes.slice(0, 4))}</b>. Troque o dia no filtro para ver outra semana.</p>
-      ${tabela([["Funcionário"], ["Departamento"], ["No dia", "num"], ["Na semana", "num"], ["No mês", "num"], ["Dias", "num"], ["Média por dia", "num"], ["Mês no Ahgora", "num"], ["Marcação faltando", "num"]], tr, "Nenhuma batida neste mês.")}
-      <p class="nota">Calculado pelas batidas (entrada e saída aos pares). Dia com marcação faltando conta só os pares completos; jornada que vira a noite não é somada. Quem não bate o intervalo tem o intervalo contado como trabalhado. A semana vai de segunda a domingo e considera só os dias deste mês. Toque no nome para ver dia a dia. O total oficial é a coluna do Ahgora.</p>`;
+      <p class="sub" style="margin:4px 0 8px">Dia <b>${dataBR(S.dia)}</b> · semana de <b>${dataBR(ini).slice(0, 5)} a ${dataBR(fim).slice(0, 5)}</b> · período <b>${txtPer()}</b>. Troque o dia no filtro para ver outra semana.</p>
+      ${tabela([["Funcionário"], ["Departamento"], ["No dia", "num"], ["Na semana", "num"], ["No período", "num"], ["Dias", "num"], ["Média por dia", "num"], ["Mês no Ahgora", "num"], ["Marcação faltando", "num"]], tr, "Nenhuma batida neste mês.")}
+      <p class="nota">Calculado pelas batidas (entrada e saída aos pares). Dia com marcação faltando conta só os pares completos; jornada que vira a noite não é somada. Quem não bate o intervalo tem o intervalo contado como trabalhado. A semana vai de segunda a domingo, inteira, mesmo que passe do período. Toque no nome para ver dia a dia. O total oficial é a coluna do Ahgora.</p>`;
   }
   // Administrador: liga cada usuário do app ao seu cadastro no Ahgora e ajusta os alertas.
   const semAcento = (t) => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim().toUpperCase();
@@ -638,6 +674,7 @@
         }
       }
     }
+    for (let i = lista.length - 1; i >= 0; i--) if (!noPer(lista[i].d)) lista.splice(i, 1); // o cálculo usa os meses inteiros; a lista mostra só o período
     lista.sort((a, b) => b.d.localeCompare(a.d) || a.f.nome.localeCompare(b.f.nome, "pt") || a.tipo.localeCompare(b.tipo));
     const cont = { tol: 0, inter: 0, intra: 0, extra: 0 }; for (const a of lista) cont[a.tipo]++;
     // jornadas do mês, para a tela de horário oficial
@@ -652,7 +689,7 @@
     const l = lista.map((a) => `<tr><td data-l="Dia" class="horas">${dataBR(a.d)}</td><td data-l="Dia da semana">${DIAS[diaSemana(a.d)]}</td><td data-l="Funcionário">${nomeF(a.f)}</td><td data-l="Departamento">${esc(a.f.departamento || "—")}</td>
       <td data-l="Alerta"><span class="badge ${TIPOS_LEGAIS[a.tipo][1]}">${TIPOS_LEGAIS[a.tipo][0]}</span></td><td data-l="Detalhe">${esc(a.detalhe)}</td></tr>`);
     const total = L.lista.length;
-    return `<h2 class="sec alvo" id="secLegal">Alertas legais no mês <small>(${total} ocorrências${S.legalSoDia ? " · mostrando só " + dataBR(S.dia) : ""})</small></h2>
+    return `<h2 class="sec alvo" id="secLegal">Alertas legais no período <small>(${total} ocorrências${S.legalSoDia ? " · mostrando só " + dataBR(S.dia) : ""})</small></h2>
       <div class="abas" style="margin:0 0 10px">
         <button type="button" data-legal="" class="${S.legalTipo ? "" : "on"}">Todos <em>(${total})</em></button>
         ${Object.entries(TIPOS_LEGAIS).map(([k, [n]]) => `<button type="button" data-legal="${k}" class="${S.legalTipo === k ? "on" : ""}">${n} <em>(${L.cont[k]})</em></button>`).join("")}
@@ -850,7 +887,7 @@
     });
     const kpis = [...root.querySelectorAll(".kpis > .kpi")].map((k) => [txt(k.querySelector(".l")), txt(k.querySelector(".v")), k.querySelector(".s") ? txt(k.querySelector(".s")) : ""]);
     const h1 = root.querySelector("h1"), sub = root.querySelector(".client-head .sub");
-    const filtros = [["Mês", S.mes.slice(5) + "/" + S.mes.slice(0, 4)], ...(root.querySelector("#fDia") ? [["Dia", dataBR(S.dia)]] : []), ...(S.dep ? [["Departamento", S.dep]] : []), ...(S.q.trim() ? [["Busca", S.q.trim()]] : [])];
+    const filtros = [["Período", txtPer()], ...(root.querySelector("#fDia") ? [["Dia", dataBR(S.dia)]] : []), ...(S.dep ? [["Departamento", S.dep]] : []), ...(S.q.trim() ? [["Busca", S.q.trim()]] : [])];
     return { titulo: h1 ? txt(h1) : "Ponto", sub: sub ? txt(sub) : "", filtros, kpis, blocos, gerado: new Date().toLocaleString("pt-BR", { timeZone: "America/Recife", dateStyle: "short", timeStyle: "short" }) };
   }
   const nomeArquivo = (d) => ("ponto_" + semAcento(d.blocos[0] ? d.blocos[0].titulo.replace(/\(.*$/, "") : d.titulo).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 40) + "_" + (root.querySelector("#fDia") && ["dia", "batidas"].includes(S.aba) ? S.dia : S.mes));
@@ -926,7 +963,7 @@
 
   // O que pede ação agora (sempre sobre o dia de hoje, só quando o mês aberto é o atual).
   function atencao(c) {
-    if (S.mes !== hoje.slice(0, 7)) return "";
+    if (!noPer(hoje)) return "";
     const itens = [];
     const bateuHoje = new Set(S.bat.filter((b) => b.data === hoje).map((b) => b.pis)), visiveis = new Set(c.ativos.map((f) => f.pis));
     const faltam = S.alertasHoje.filter((a) => visiveis.has(a.pis) && !bateuHoje.has(a.pis)).map((a) => c.quem(a.pis).nome);
@@ -942,6 +979,38 @@
     S.atencaoAnt = ant || "";
     if (!itens.length) return `<div class="atencao ok"><h2>Nada pedindo atenção agora</h2><small class="muted">Ninguém atrasado para bater o ponto, sem interjornada curta hoje e sem pendência do último dia.</small></div>`;
     return `<div class="atencao"><h2>Precisa de atenção</h2><ul>${itens.map(([k, n, t, d]) => `<li><button type="button" data-at="${k}"><b>${fmtInt(n)}</b><span>${esc(t)}${d ? `<br><small>${esc(d)}</small>` : ""}</span></button></li>`).join("")}</ul></div>`;
+  }
+
+  // Calendário do período: toque no primeiro e no último dia, ou use um atalho.
+  function calendario() {
+    const P = S.per, [ano, mes] = P.mes.split("-").map(Number), n = new Date(ano, mes, 0).getDate();
+    const desloc = (new Date(ano, mes - 1, 1).getDay() + 6) % 7; // semana começa na segunda
+    const a = P.a, b = P.b || P.a, dias = a ? Math.round((new Date(b + "T12:00:00") - new Date(a + "T12:00:00")) / 86400000) + 1 : 0;
+    const longo = dias > MAX_DIAS;
+    const nomeMes = new Date(ano, mes - 1, 1).toLocaleDateString("pt-BR", { month: "long", year: "numeric" });
+    const cel = Array.from({ length: n }, (_, i) => { const d = P.mes + "-" + p2(i + 1), cls = [a && (d === a || d === b) ? "ponta" : a && d > a && d < b ? "meio" : "", d === hoje ? "hj" : ""].filter(Boolean).join(" ");
+      return `<button type="button" data-pd="${d}" class="${cls}" ${d > hoje ? "disabled" : ""} aria-label="${dataBR(d)}">${i + 1}</button>`; }).join("");
+    return `<div class="per-pop" id="perPop" role="dialog" aria-label="Escolher o período">
+      <div class="per-pre">${[["hoje", "Hoje"], ["ontem", "Ontem"], ["semana", "Esta semana"], ["semanaPassada", "Semana passada"], ["d7", "Últimos 7 dias"], ["mes", "Este mês"], ["mesPassado", "Mês passado"], ["d30", "Últimos 30 dias"]].map(([k, t]) => `<button type="button" data-pre="${k}">${t}</button>`).join("")}</div>
+      <div class="per-cal">
+        <div class="cab"><button type="button" id="pAnt" aria-label="Mês anterior">‹</button><span>${esc(nomeMes)}</span><button type="button" id="pProx" aria-label="Mês seguinte" ${P.mes >= hoje.slice(0, 7) ? "disabled" : ""}>›</button></div>
+        <div class="grade">${["seg", "ter", "qua", "qui", "sex", "sáb", "dom"].map((x) => `<span>${x}</span>`).join("")}${"<i></i>".repeat(desloc)}${cel}</div>
+        <div class="per-pe"><label>De<input type="date" id="pDe" value="${a || ""}" max="${hoje}"></label><label>Até<input type="date" id="pAte" value="${P.b || ""}" max="${hoje}"></label></div>
+        <p class="per-res${longo ? " erro" : ""}">${!a ? "Toque no primeiro dia do período." : !P.b ? "Agora toque no último dia (ou aplique para ver só " + dataBR(a) + ")." : longo ? `${dias} dias: escolha no máximo ${MAX_DIAS} dias.` : `${dataBR(a)} a ${dataBR(b)} · ${dias} dia(s)`}</p>
+        <div class="per-acoes"><button type="button" class="btn ghost sm" id="pNao">Cancelar</button><button type="button" class="btn sm" id="pOk" ${!a || longo ? "disabled" : ""}>Aplicar</button></div>
+      </div></div>`;
+  }
+  // Aplica o período. Se os meses já estão carregados, só redesenha; senão busca no banco.
+  function aplicarPeriodo(a, b) {
+    if (!a) return;
+    if (!b) b = a;
+    if (b < a) { const x = a; a = b; b = x; }
+    if (b > hoje) b = hoje;
+    if (a > b) a = b;
+    S.ini = a; S.fim = b; S.per = null; S.kpi = "";
+    const L = S.carregado;
+    if (L && a >= L.ini && b <= L.fim && L.mes === S.mes) { if (!noPer(S.dia)) { const np = S.bat.filter((x) => noPer(x.data)); S.dia = np.length ? np[np.length - 1].data : S.fim; } render(); }
+    else carregar();
   }
 
   function render() {
@@ -970,8 +1039,8 @@
             ${mesAtual ? `<button class="btn ghost sm" id="btnSync2" ${S.sincronizando ? "disabled" : ""} title="Refaz o mês inteiro, os totais e os afastamentos. Leva cerca de 1 minuto e já roda sozinha a cada hora.">Atualizar o mês inteiro</button>` : ""}` : ""}</div>
         </div>
         <div class="pt-toolbar">
-          <label>Mês<input type="month" id="fMes" value="${S.mes}"></label>
-          ${simples ? "" : `<label>Dia<input type="date" id="fDia" value="${S.dia}" min="${S.mes}-01" max="${S.mes}-31"></label>`}
+          <div class="per"><label>Período<button type="button" id="fPer" class="per-btn${S.per ? " on" : ""}" aria-expanded="${S.per ? "true" : "false"}">📅 ${txtPer()}</button></label>${S.per ? calendario() : ""}</div>
+          ${simples || S.ini === S.fim ? "" : `<label>Dia em destaque<input type="date" id="fDia" value="${S.dia}" min="${S.ini}" max="${S.fim}"></label>`}
           ${simples ? "" : `<label>Departamento<select id="fDep"><option value="">Todos</option>${deps.map((d) => `<option${d === S.dep ? " selected" : ""}>${esc(d)}</option>`).join("")}</select></label>
           <label class="busca">Funcionário<input type="search" id="fQ" placeholder="Nome ou matrícula…" value="${esc(S.q)}"></label>
           <label>Limite de hora extra (h/mês)<input type="number" id="fLim" min="0" step="1" value="${S.limiteHE}"></label>`}
@@ -980,7 +1049,7 @@
         ${S.carregando ? `<div class="msg info">Carregando o ponto…</div>` : ""}
         ${semDados ? (GESTOR ? `<div class="msg info">Ainda não há dados de ponto. Clique em <b>Atualizar o mês inteiro</b> para buscar no Ahgora.</div>`
           : `<div class="msg info">Seu usuário ainda não está ligado ao seu cadastro no ponto. Peça ao administrador para fazer o vínculo em <b>Controle de ponto → Vínculos e alertas</b>.</div>`) : ""}
-        ${c && !c.bat.length && !S.dep && !S.q.trim() ? `<div class="msg warn">${GESTOR ? `Não há batidas carregadas de ${esc(S.mes.slice(5))}/${esc(S.mes.slice(0, 4))}. <button class="btn sm" id="btnMes" ${S.sincronizando ? "disabled" : ""}>${S.sincronizando ? "Carregando… (até 1 min)" : "Carregar este mês do Ahgora"}</button>` : `Não há batidas de ${esc(S.mes.slice(5))}/${esc(S.mes.slice(0, 4))} para mostrar.`}</div>` : ""}
+        ${c && !c.bat.length && !S.dep && !S.q.trim() ? `<div class="msg warn">${GESTOR ? `Não há batidas carregadas de ${txtPer()}. <button class="btn sm" id="btnMes" ${S.sincronizando ? "disabled" : ""}>${S.sincronizando ? "Carregando… (até 1 min)" : "Carregar este mês do Ahgora"}</button>` : `Não há batidas de ${esc(S.mes.slice(5))}/${esc(S.mes.slice(0, 4))} para mostrar.`}</div>` : ""}
         ${GESTOR && S.sync && S.sync.status === "parcial" && S.sync.mensagem ? `<div class="msg warn">${esc(S.sync.mensagem)}</div>` : ""}
         ${c && simples ? abaFunc(c) : ""}
         ${c && !simples ? `
@@ -992,14 +1061,17 @@
           <button type="button" data-kpi="batidas" class="kpi${S.kpi === "batidas" ? " sel" : ""}"><div class="l">Batidas ${ehHoje ? "de hoje" : "do dia"}</div><div class="v">${fmtInt(c.doDia.length)}</div><div class="s">${fmtInt(c.bat.length)} no mês, em ${c.porDia.size} dia(s)</div></button>
           ${c.temOnde ? `<button type="button" data-kpi="casa" class="kpi ${c.casaNoDia.size ? "warn" : "ok"}${S.kpi === "casa" ? " sel" : ""}"><div class="l">Bateram em casa ${ehHoje ? "hoje" : "no dia"}</div><div class="v">${fmtInt(c.casaNoDia.size)}</div><div class="s">a até ${fmtInt(S.raio)} m do endereço</div></button>` : ""}
         </div>
-        <div class="grupo-t">Mês · ${esc(S.mes.slice(5))}/${esc(S.mes.slice(0, 4))}</div>
+        <div class="grupo-t">Período · ${txtPer()}</div>
         <div class="kpis">
           <button type="button" data-kpi="func" class="kpi${S.kpi === "func" ? " sel" : ""}"><div class="l">Funcionários ativos</div><div class="v">${fmtInt(c.ativos.length)}</div><div class="s">${S.dep ? esc(S.dep) : "todos os departamentos"}</div></button>
           <button type="button" data-kpi="impares" class="kpi ${c.diasImpares ? "warn" : "ok"}${S.kpi === "impares" ? " sel" : ""}"><div class="l">Batidas ímpares</div><div class="v">${fmtInt(c.diasImpares)}</div><div class="s">dias de funcionário, sem contar hoje</div></button>
+          <button type="button" data-kpi="legal" class="kpi ${c.legal.graves ? "bad" : "ok"}${S.kpi === "legal" ? " sel" : ""}"><div class="l">Alertas legais</div><div class="v">${fmtInt(c.legal.graves)}</div><div class="s">${c.legal.cont.inter} interjornada · ${c.legal.cont.intra} intrajornada · ${c.legal.cont.extra} acima de 2h extras${c.legal.cont.tol ? " · mais " + fmtInt(c.legal.cont.tol) + " dias fora da tolerância" : ""}</div></button>
+        </div>
+        <div class="grupo-t">Mês · ${esc(S.mes.slice(5))}/${esc(S.mes.slice(0, 4))} <span style="font-weight:400;text-transform:none;letter-spacing:0">(totais do Ahgora, sempre do mês inteiro)</span></div>
+        <div class="kpis">
           <button type="button" data-kpi="he" class="kpi${S.kpi === "he" ? " sel" : ""}"><div class="l">Hora extra no mês</div><div class="v">${fmtH(c.heTotal)}</div><div class="s">${c.comHE.length} funcionário(s)</div></button>
           <button type="button" data-kpi="excesso" class="kpi ${c.excesso.length ? "bad" : "ok"}${S.kpi === "excesso" ? " sel" : ""}"><div class="l">Excesso de hora extra</div><div class="v">${fmtInt(c.excesso.length)}</div><div class="s">acima de ${S.limiteHE}h no mês</div></button>
           <button type="button" data-kpi="neg" class="kpi ${c.saldoNeg.length ? "bad" : "ok"}${S.kpi === "neg" ? " sel" : ""}"><div class="l">Banco de horas negativo</div><div class="v">${fmtInt(c.saldoNeg.length)}</div><div class="s">${c.saldoNeg.length ? fmtH(c.saldoNegTotal) + " somados" : "ninguém com saldo negativo"}</div></button>
-          <button type="button" data-kpi="legal" class="kpi ${c.legal.graves ? "bad" : "ok"}${S.kpi === "legal" ? " sel" : ""}"><div class="l">Alertas legais no mês</div><div class="v">${fmtInt(c.legal.graves)}</div><div class="s">${c.legal.cont.inter} interjornada · ${c.legal.cont.intra} intrajornada · ${c.legal.cont.extra} acima de 2h extras${c.legal.cont.tol ? " · mais " + fmtInt(c.legal.cont.tol) + " dias fora da tolerância" : ""}</div></button>
           <button type="button" data-kpi="ocorr" class="kpi ${c.ocorr.length ? "warn" : "ok"}${S.kpi === "ocorr" ? " sel" : ""}"><div class="l">Faltas e atrasos</div><div class="v">${fmtInt(c.ocorr.length)}</div><div class="s">funcionário(s) com ocorrência</div></button>
         </div>
         ${GESTOR || (S.hist || []).some((h) => h.batidas) ? historico() : ""}
@@ -1106,13 +1178,26 @@
       vincular(pares);
     });
     root.querySelectorAll("[data-vinc]").forEach((x) => x.onchange = () => vincular([[x.dataset.vinc, x.value]]));
-    el("fMes").onchange = (e) => { if (e.target.value) { S.mes = e.target.value; carregar(); } };
-    on("fDia", "onchange", (e) => { if (e.target.value && e.target.value.slice(0, 7) === S.mes) { S.dia = e.target.value; render(); } });
+    on("fPer", "onclick", () => { S.per = S.per ? null : { a: S.ini, b: S.fim, mes: S.fim.slice(0, 7) }; render(); });
+    if (S.per) {
+      const P = S.per, mudaMes = (n) => { const [a, m] = P.mes.split("-").map(Number), d = new Date(a, m - 1 + n, 1); P.mes = d.getFullYear() + "-" + p2(d.getMonth() + 1); render(); };
+      on("pAnt", "onclick", () => mudaMes(-1)); on("pProx", "onclick", () => mudaMes(1));
+      root.querySelectorAll("[data-pd]").forEach((x) => x.onclick = () => { const d = x.dataset.pd; if (!P.a || P.b) { P.a = d; P.b = null; } else if (d < P.a) { P.b = P.a; P.a = d; } else P.b = d; render(); });
+      on("pDe", "onchange", (e) => { if (e.target.value) { P.a = e.target.value; if (P.b && P.b < P.a) P.b = P.a; P.mes = P.a.slice(0, 7); render(); } });
+      on("pAte", "onchange", (e) => { if (e.target.value) { P.b = e.target.value; if (!P.a || P.a > P.b) P.a = P.b; P.mes = P.b.slice(0, 7); render(); } });
+      on("pNao", "onclick", () => { S.per = null; render(); });
+      on("pOk", "onclick", () => aplicarPeriodo(P.a, P.b || P.a));
+      const [segIni] = semanaDe(hoje), mesAnt = (() => { const [a, m] = hoje.split("-").map(Number), d = new Date(a, m - 2, 1); return d.getFullYear() + "-" + p2(d.getMonth() + 1); })();
+      const ATALHO = { hoje: [hoje, hoje], ontem: [maisDia(hoje, -1), maisDia(hoje, -1)], semana: [segIni, hoje], semanaPassada: [maisDia(segIni, -7), maisDia(segIni, -1)], d7: [maisDia(hoje, -6), hoje],
+        mes: [hoje.slice(0, 8) + "01", hoje], mesPassado: [mesAnt + "-01", ultimoDia(mesAnt)], d30: [maisDia(hoje, -29), hoje] };
+      root.querySelectorAll("[data-pre]").forEach((x) => x.onclick = () => aplicarPeriodo(...ATALHO[x.dataset.pre]));
+    }
+    on("fDia", "onchange", (e) => { if (e.target.value && noPer(e.target.value)) { S.dia = e.target.value; render(); } });
     on("fDep", "onchange", (e) => { S.dep = e.target.value; render(); });
     on("fQ", "oninput", (e) => { S.q = e.target.value; render(); });
     on("fLim", "onchange", (e) => { S.limiteHE = Math.max(0, Number(e.target.value) || 0); LS.set("mix.ponto.limiteHE", String(S.limiteHE)); render(); });
     root.querySelectorAll("[data-dia]").forEach((b) => b.onclick = () => { S.dia = b.dataset.dia; render(); });
-    root.querySelectorAll("[data-mes]").forEach((b) => b.onclick = () => { if (b.dataset.mes !== S.mes) { S.mes = b.dataset.mes; carregar(); } });
+    root.querySelectorAll("[data-mes]").forEach((b) => b.onclick = () => { S.mes = b.dataset.mes; S.per = null; carregar(); });
     const hd = el("histDet"); if (hd) hd.ontoggle = () => { S.histAberto = hd.open; LS.set("mix.ponto.hist", hd.open ? "1" : "0"); };
     root.querySelectorAll("[data-aba]").forEach((b) => b.onclick = () => { S.aba = b.dataset.aba; S.kpi = ""; S.heSoExcesso = false; render(); });
     // Cartões: abrem o detalhe correspondente e rolam a tela até ele.

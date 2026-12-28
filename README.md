@@ -184,6 +184,16 @@ O webservice do Ahgora não informa o horário de cada jornada. O **horário hab
 
 Em **Alertas legais → Horário oficial das jornadas**, quem administra o ponto pode informar a entrada, o intervalo e a saída de cada jornada. Onde houver horário oficial, ele substitui o habitual na tolerância, na hora extra do dia e no aviso de quem não bateu o ponto.
 
+### Filtro por período
+
+O filtro **Período** abre um calendário: toque no primeiro e no último dia (ou digite as datas), ou use um atalho (hoje, ontem, esta semana, semana passada, últimos 7 dias, este mês, mês passado, últimos 30 dias). O limite é de 93 dias.
+
+- **Seguem o período:** gráfico por dia, batidas ímpares, alertas legais, horas trabalhadas, ponto diário por funcionário e a exportação.
+- **Continuam por mês:** hora extra, banco de horas e faltas e atrasos, que são totais do Ahgora e só existem por mês inteiro (vale o mês do fim do período).
+- **Dia em destaque:** o dia das listas "Quem bateu" e "Dia e hora das batidas"; troque pelo campo ao lado ou tocando numa barra do gráfico.
+
+A tela carrega os meses inteiros que cobrem o período, para os alertas legais e a semana terem o contexto em volta, e mostra só o período.
+
 ### Tela de acompanhamento
 
 - **Precisa de atenção:** no topo, o que pede ação agora: quem já deveria ter batido hoje e não bateu, interjornada curta de hoje, batidas ímpares e alertas legais do último dia.
