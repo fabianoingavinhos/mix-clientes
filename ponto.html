@@ -49,7 +49,8 @@
 
 <script>
 (async () => {
-  const { sb, fmtInt, esc, el } = Mix;
+  const { sb, esc, el } = Mix;
+  const fmtInt = (n) => Mix.fmtInt.format(n); // Mix.fmtInt é um Intl.NumberFormat, não uma função
   const ctx = await Mix.requireAuth();
   const p = ctx.profile;
   const ADMIN = p.role === "admin";
