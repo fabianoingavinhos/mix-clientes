@@ -168,6 +168,19 @@ Depois do horário habitual de entrada mais a tolerância (15 min por padrão, a
 - O turno noturno (entrada antes das 4h) fica fora do alerta.
 - Se mais da metade de quem já deveria ter entrado está sem batida, a rodada não avisa ninguém (feriado ou falha na leitura do relógio).
 
+### Alertas legais (CLT)
+
+A aba **Alertas legais** lista, no mês, por funcionário e dia:
+
+| Alerta | Regra | Como a tela calcula |
+|---|---|---|
+| Tolerância excedida | art. 58, § 1º: até 5 min por marcação e 10 min no dia não contam | entrada e saída comparadas com o horário habitual da jornada |
+| Interjornada | art. 66: 11 h de descanso entre jornadas | última batida de um dia até a primeira do seguinte |
+| Intrajornada | art. 71: 1 h de intervalo acima de 6 h de jornada | maior intervalo entre as batidas do dia (avisa quando faltam mais de 5 min) |
+| Mais de 2 h extras | art. 59: até 2 h além da jornada no dia | horas trabalhadas menos a jornada habitual |
+
+O webservice do Ahgora não informa o horário de cada jornada. O **horário habitual** é a mediana das batidas da própria pessoa naquela jornada no mês (ou da escala, quando ela tem menos de 5 dias). Dias com número ímpar de batidas, o dia de hoje e o turno noturno não são avaliados. É uma triagem; a apuração oficial é a do Ahgora. Tolerância e hora extra do dia aparecem só para o administrador, que é quem enxerga a escala.
+
 ### Local da batida: em casa ou em rota
 
 Cada batida guarda a localização e o aparelho informados pelo Ahgora. Os horários abrem o Google Maps no ponto da batida, e a coluna **Origem** diz se o aparelho é um celular (usado por uma pessoa só no mês) ou um ponto compartilhado.

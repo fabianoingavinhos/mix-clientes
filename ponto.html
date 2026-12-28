@@ -102,7 +102,8 @@
   const hoje = hojeRecife();
   const S = {
     mes: hoje.slice(0, 7), dia: hoje, dep: "", q: "", aba: ADMIN ? "dia" : "func", funcSel: p.ponto_matricula || "", kpi: "", heSoExcesso: false, alvo: "",
-    usuarios: [], cfg: null, onde: new Map(), raio: 150, enderecos: [], filtroOnde: "", geo: null, envio: "", exportando: "",
+    usuarios: [], cfg: null, onde: new Map(), raio: 150, enderecos: [], filtroOnde: "", geo: null, envio: "", exportando: "", escala: new Map(), legalTipo: "", legalSoDia: false,
+    minIntervalo: Math.max(15, Number(LS.get("mix.ponto.minIntervalo", "60")) || 60), curtas: LS.get("mix.ponto.curtas", "0") === "1",
     limiteHE: Math.max(0, Number(LS.get("mix.ponto.limiteHE", "20")) || 0),
     func: [], bat: [], res: new Map(), sync: null, erro: "", carregando: true, sincronizando: false
   };
@@ -122,6 +123,8 @@
         const [us, cf] = await Promise.all([sb.from("profiles").select("id,login,nome,role,ponto_matricula").order("nome"), sb.rpc("ponto_config_ler")]);
         if (!us.error) S.usuarios = us.data || [];
         if (!cf.error) S.cfg = (cf.data || [])[0] || null;
+        const es = await tudo("ponto_escala", "matricula,data,escala,jornada", (q) => q.gte("data", ini).lte("data", fim).order("matricula").order("data")).catch(() => null);
+        S.escala = new Map(); if (es) for (const e of es) if (e.escala) S.escala.set(e.matricula + "|" + e.data, e.escala + "||" + (e.jornada || ""));
         const en = await tudo("ponto_enderecos", "matricula,endereco,lat,lng,situacao", (q) => q.order("matricula")).catch(() => null);
         if (en) S.enderecos = en;
       }
@@ -386,6 +389,94 @@
     if (Mix.toast) Mix.toast(pares.length > 1 ? pares.length + " vínculos gravados" : "Vínculo gravado");
   }
 
+  // ------------------------------------------------------------ alertas legais (CLT)
+  // Tolerância (art. 58, § 1º): até 5 min por marcação e 10 min no dia não contam.
+  // Interjornada (art. 66): 11 h de descanso entre duas jornadas.
+  // Intrajornada (art. 71): 1 h de intervalo em jornada acima de 6 h (15 min entre 4 e 6 h).
+  // Hora extra (art. 59): no máximo 2 h além da jornada normal no dia.
+  // O Ahgora não informa o horário de cada jornada pelo webservice: o "horário habitual" é a
+  // mediana das batidas da própria pessoa naquela jornada no mês (ou da escala, se ela tiver poucos dias).
+  const TIPOS_LEGAIS = { tol: ["Tolerância excedida", "warn"], inter: ["Interjornada", "bad"], intra: ["Intrajornada", "bad"], extra: ["Mais de 2 h extras", "bad"] };
+  function legais(c) {
+    const mins = (h) => +h.slice(0, 2) * 60 + +h.slice(3, 5), hm = (m) => p2(Math.floor(m / 60)) + ":" + p2(Math.round(m) % 60);
+    const dur = (m) => { m = Math.round(Math.abs(m)); return m >= 60 ? Math.floor(m / 60) + "h" + p2(m % 60) : m + " min"; };
+    const mediana = (a) => { const s = [...a].sort((x, y) => x - y), k = s.length >> 1; return s.length % 2 ? s[k] : (s[k - 1] + s[k]) / 2; };
+    const porPis = new Map(c.ativos.map((f) => [f.pis, f]));
+    // batidas (em minutos) por pessoa e dia; madrugada (antes das 4h) = turno noturno, fica de fora
+    const dias = new Map();
+    for (const [k, hs] of c.pessoaDia) { const pis = k.slice(0, -11), d = k.slice(-10); if (!porPis.has(pis)) continue; if (!dias.has(pis)) dias.set(pis, new Map()); dias.get(pis).set(d, hs.map(mins)); }
+    const noturno = (m) => m.some((x) => x < 240);
+    // horário habitual por pessoa+jornada e por jornada
+    const amostras = new Map();
+    const guarda = (k, m) => { if (!amostras.has(k)) amostras.set(k, { 2: [], 4: [] }); amostras.get(k)[m.length].push(m); };
+    for (const [pis, ds] of dias) for (const [d, m] of ds) {
+      if (d === hoje || noturno(m) || (m.length !== 2 && m.length !== 4)) continue;
+      const J = S.escala.get(porPis.get(pis).matricula + "|" + d); if (!J) continue;
+      guarda(pis + "|" + J, m); guarda("g|" + J, m);
+    }
+    const habitual = new Map();
+    const horario = (pis, J) => {
+      for (const k of [pis + "|" + J, "g|" + J]) {
+        if (!habitual.has(k)) { const a = amostras.get(k); let h = null; if (a) { const n = a[4].length >= a[2].length ? 4 : 2; if (a[n].length >= 5) h = { n, t: Array.from({ length: n }, (_, i) => mediana(a[n].map((m) => m[i]))), daPessoa: k[0] !== "g" }; } habitual.set(k, h); }
+        if (habitual.get(k)) return habitual.get(k);
+      }
+      return null;
+    };
+    const lista = [];
+    const mais = (tipo, pis, d, detalhe, peso) => lista.push({ tipo, f: porPis.get(pis), d, detalhe, peso });
+    for (const [pis, ds] of dias) {
+      const datas = [...ds.keys()].sort();
+      for (const d of datas) {
+        const m = ds.get(d); if (noturno(m)) continue;
+        // interjornada: última batida do dia anterior até a primeira de hoje
+        const ant = new Date(d + "T12:00:00"); ant.setDate(ant.getDate() - 1);
+        const dAnt = ant.getFullYear() + "-" + p2(ant.getMonth() + 1) + "-" + p2(ant.getDate()), mAnt = ds.get(dAnt);
+        if (mAnt && !noturno(mAnt)) { const desc = 1440 - mAnt[mAnt.length - 1] + m[0]; if (desc < 660) mais("inter", pis, d, `Descanso de ${dur(desc)} entre a saída de ${dataBR(dAnt).slice(0, 5)} às ${hm(mAnt[mAnt.length - 1])} e a entrada às ${hm(m[0])} (mínimo de 11h)`, 660 - desc); }
+        if (d === hoje || m.length % 2) continue; // dia em andamento ou com marcação faltando: não dá para avaliar
+        let trab = 0, intervalo = 0;
+        for (let i = 0; i < m.length; i += 2) { trab += m[i + 1] - m[i]; if (i + 2 < m.length) intervalo = Math.max(intervalo, m[i + 2] - m[i + 1]); }
+        // intrajornada
+        if (trab > 360 && intervalo < S.minIntervalo - 5) mais("intra", pis, d, (m.length === 2 ? "Sem intervalo registrado" : `Intervalo de ${dur(intervalo)}`) + ` em ${dur(trab)} trabalhadas (mínimo de ${dur(S.minIntervalo)})`, S.minIntervalo - intervalo);
+        else if (S.curtas && trab > 240 && trab <= 360 && intervalo < 15) mais("intra", pis, d, (m.length === 2 ? "Sem intervalo registrado" : `Intervalo de ${dur(intervalo)}`) + ` em ${dur(trab)} trabalhadas (mínimo de 15 min entre 4h e 6h)`, 15 - intervalo);
+        // comparação com o horário habitual da jornada
+        const J = S.escala.get(porPis.get(pis).matricula + "|" + d), h = J ? horario(pis, J) : null;
+        if (!h) continue;
+        const previsto = h.t[h.n - 1] - h.t[0] - (h.n === 4 ? h.t[2] - h.t[1] : 0), extra = trab - previsto;
+        if (extra > 120) mais("extra", pis, d, `${dur(extra)} além da jornada habitual de ${dur(previsto)} (trabalhou ${dur(trab)})`, extra);
+        if (m.length === h.n) {
+          const dE = Math.round(m[0] - h.t[0]), dS = Math.round(m[m.length - 1] - h.t[h.n - 1]);
+          if (Math.abs(dE) > 5 || Math.abs(dS) > 5 || Math.abs(dE) + Math.abs(dS) > 10) {
+            const txt = (x, nome, ref) => x === 0 ? "" : `${nome} ${dur(x)} ${x > 0 ? "depois" : "antes"} das ${hm(ref)}`;
+            mais("tol", pis, d, [txt(dE, "entrada", h.t[0]), txt(dS, "saída", h.t[h.n - 1])].filter(Boolean).join("; ") + ` · ${Math.abs(dE) + Math.abs(dS)} min no dia` + (h.daPessoa ? "" : " (horário da escala)"), Math.abs(dE) + Math.abs(dS));
+          }
+        }
+      }
+    }
+    lista.sort((a, b) => b.d.localeCompare(a.d) || a.f.nome.localeCompare(b.f.nome, "pt") || a.tipo.localeCompare(b.tipo));
+    const cont = { tol: 0, inter: 0, intra: 0, extra: 0 }; for (const a of lista) cont[a.tipo]++;
+    return { lista, cont, graves: cont.inter + cont.intra + cont.extra, temEscala: S.escala.size > 0 };
+  }
+  function abaLegal(c) {
+    const L = c.legal, lista = L.lista.filter((a) => (!S.legalTipo || a.tipo === S.legalTipo) && (!S.legalSoDia || a.d === S.dia));
+    const l = lista.map((a) => `<tr><td data-l="Dia" class="horas">${dataBR(a.d)}</td><td data-l="Dia da semana">${DIAS[diaSemana(a.d)]}</td><td data-l="Funcionário">${nomeF(a.f)}</td><td data-l="Departamento">${esc(a.f.departamento || "—")}</td>
+      <td data-l="Alerta"><span class="badge ${TIPOS_LEGAIS[a.tipo][1]}">${TIPOS_LEGAIS[a.tipo][0]}</span></td><td data-l="Detalhe">${esc(a.detalhe)}</td></tr>`);
+    const total = L.lista.length;
+    return `<h2 class="sec alvo" id="secLegal">Alertas legais no mês <small>(${total} ocorrências${S.legalSoDia ? " · mostrando só " + dataBR(S.dia) : ""})</small></h2>
+      <div class="abas" style="margin:0 0 10px">
+        <button type="button" data-legal="" class="${S.legalTipo ? "" : "on"}">Todos <em>(${total})</em></button>
+        ${Object.entries(TIPOS_LEGAIS).map(([k, [n]]) => `<button type="button" data-legal="${k}" class="${S.legalTipo === k ? "on" : ""}">${n} <em>(${L.cont[k]})</em></button>`).join("")}
+        <button type="button" id="lSoDia" class="${S.legalSoDia ? "on" : ""}">Só o dia ${dataBR(S.dia).slice(0, 5)}</button>
+      </div>
+      <div class="pt-toolbar" style="margin-top:0">
+        <label>Intervalo mínimo em jornada acima de 6h (min)<input type="number" id="lMin" min="15" max="120" step="5" value="${S.minIntervalo}"></label>
+        <label>Jornadas de 4h a 6h<select id="lCurtas"><option value="0"${S.curtas ? "" : " selected"}>Não avisar (15 min sem registro)</option><option value="1"${S.curtas ? " selected" : ""}>Avisar se faltar o intervalo de 15 min</option></select></label>
+      </div>
+      ${!L.temEscala ? `<div class="msg info">${ADMIN ? "A escala do mês ainda não foi carregada, então" : "Para o seu perfil"} aparecem só os alertas de interjornada e intrajornada. Tolerância e hora extra do dia dependem da escala.</div>` : ""}
+      ${tabela([["Dia"], ["Dia da semana"], ["Funcionário"], ["Departamento"], ["Alerta"], ["Detalhe"]], l, "Nenhum alerta com esse filtro.")}
+      <p class="nota"><b>Tolerância (CLT, art. 58, § 1º):</b> variações de até 5 minutos por marcação, limitadas a 10 minutos no dia, não contam como atraso nem como hora extra; o alerta aparece quando a entrada ou a saída passam disso. <b>Interjornada (art. 66):</b> menos de 11 horas entre a última batida de um dia e a primeira do seguinte. <b>Intrajornada (art. 71):</b> jornada acima de 6 horas com intervalo menor que o mínimo; a tela só avisa quando faltam mais de 5 minutos para o mínimo. <b>Mais de 2 h extras (art. 59):</b> mais de 2 horas além da jornada no mesmo dia.</p>
+      <p class="nota">O Ahgora não informa o horário de cada jornada pelo webservice. A tolerância e a hora extra do dia usam o <b>horário habitual</b>: a mediana das batidas da própria pessoa naquela jornada neste mês (ou da escala, quando ela tem menos de 5 dias). Dias com número ímpar de batidas, o dia de hoje e o turno noturno (batida antes das 4h) não são avaliados. Use como triagem; a apuração oficial é a do Ahgora.</p>`;
+  }
+
   // ------------------------------------------------------------ bibliotecas sob demanda
   const LIBS = {
     xlsx: "https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js",
@@ -624,6 +715,7 @@
     const semDados = !S.carregando && !S.erro && !S.func.length;
     const c = S.carregando || semDados || (S.erro && !S.func.length) ? null : calcular();
     const simples = !ADMIN && S.func.filter((f) => f.ativo).length <= 1; // só o próprio ponto
+    if (c) c.legal = legais(c);
     const quando = (t) => new Date(t).toLocaleString("pt-BR", { timeZone: "America/Recife", dateStyle: "short", timeStyle: "short" });
     const sync = S.sync && S.sync.ultimo_sync ? `Batidas atualizadas em ${quando(S.sync.ultimo_sync)}${S.sync.ultimo_completo ? " · totais do mês em " + quando(S.sync.ultimo_completo) : ""}${S.sync.status === "erro" ? " (a última tentativa falhou)" : ""}` : "Ainda não atualizado";
     const mesAtual = S.mes === hoje.slice(0, 7);
@@ -665,15 +757,16 @@
           <button type="button" data-kpi="excesso" class="kpi ${c.excesso.length ? "bad" : "ok"}${S.kpi === "excesso" ? " sel" : ""}"><div class="l">Excesso de hora extra</div><div class="v">${fmtInt(c.excesso.length)}</div><div class="s">acima de ${S.limiteHE}h no mês</div></button>
           <button type="button" data-kpi="neg" class="kpi ${c.saldoNeg.length ? "bad" : "ok"}${S.kpi === "neg" ? " sel" : ""}"><div class="l">Banco de horas negativo</div><div class="v">${fmtInt(c.saldoNeg.length)}</div><div class="s">${c.saldoNeg.length ? fmtH(c.saldoNegTotal) + " somados" : "ninguém com saldo negativo"}</div></button>
           ${c.temOnde ? `<button type="button" data-kpi="casa" class="kpi ${c.casaNoDia.size ? "warn" : "ok"}${S.kpi === "casa" ? " sel" : ""}"><div class="l">Bateram em casa ${ehHoje ? "hoje" : "no dia"}</div><div class="v">${fmtInt(c.casaNoDia.size)}</div><div class="s">a até ${fmtInt(S.raio)} m do endereço</div></button>` : ""}
+          <button type="button" data-kpi="legal" class="kpi ${c.legal.graves ? "bad" : "ok"}${S.kpi === "legal" ? " sel" : ""}"><div class="l">Alertas legais no mês</div><div class="v">${fmtInt(c.legal.graves)}</div><div class="s">${c.legal.cont.inter} interjornada · ${c.legal.cont.intra} intrajornada · ${c.legal.cont.extra} acima de 2h extras${c.legal.cont.tol ? " · mais " + fmtInt(c.legal.cont.tol) + " dias fora da tolerância" : ""}</div></button>
           <button type="button" data-kpi="ocorr" class="kpi ${c.ocorr.length ? "warn" : "ok"}${S.kpi === "ocorr" ? " sel" : ""}"><div class="l">Faltas e atrasos</div><div class="v">${fmtInt(c.ocorr.length)}</div><div class="s">funcionário(s) com ocorrência</div></button>
         </div>
         <h2 class="sec">Funcionários que bateram ponto por dia <small>(toque num dia para ver o detalhe)</small></h2>
         ${grafico(c)}
         <div class="abas" role="tablist">
-          ${[["dia", "Quem bateu e quem não bateu", ""], ["batidas", "Dia e hora das batidas", c.doDia.length], ["func", "Ponto diário por funcionário", ""], ["impares", "Batidas ímpares", c.diasImpares], ["he", "Hora extra", c.excesso.length ? c.excesso.length + " em excesso" : c.comHE.length], ["neg", "Horas negativas", c.negativos.length], ["ocorr", "Faltas e atrasos", c.ocorr.length], ...(ADMIN ? [["end", "Endereços", S.enderecos.length || ""], ["cfg", "Vínculos e alertas", ""]] : [])]
+          ${[["dia", "Quem bateu e quem não bateu", ""], ["batidas", "Dia e hora das batidas", c.doDia.length], ["func", "Ponto diário por funcionário", ""], ["impares", "Batidas ímpares", c.diasImpares], ["he", "Hora extra", c.excesso.length ? c.excesso.length + " em excesso" : c.comHE.length], ["neg", "Horas negativas", c.negativos.length], ["ocorr", "Faltas e atrasos", c.ocorr.length], ["legal", "Alertas legais", c.legal.graves], ...(ADMIN ? [["end", "Endereços", S.enderecos.length || ""], ["cfg", "Vínculos e alertas", ""]] : [])]
             .map(([k, n, q]) => `<button type="button" role="tab" aria-selected="${S.aba === k}" data-aba="${k}" class="${S.aba === k ? "on" : ""}">${n}${q !== "" ? ` <em>(${q})</em>` : ""}</button>`).join("")}
         </div>
-        ${({ dia: abaDia, batidas: abaBatidas, func: abaFunc, impares: abaImpares, he: abaHE, neg: abaNeg, ocorr: abaOcorr, cfg: abaCfg, end: abaEnd }[S.aba] || abaDia)(c)}
+        ${({ dia: abaDia, batidas: abaBatidas, func: abaFunc, impares: abaImpares, he: abaHE, neg: abaNeg, ocorr: abaOcorr, cfg: abaCfg, end: abaEnd, legal: abaLegal }[S.aba] || abaDia)(c)}
         ${!c.temTotais ? `<p class="nota">O Ahgora ainda não devolveu totais apurados para este mês; hora extra, horas negativas e faltas ficam vazias.</p>` : ""}` : ""}
       </div>
     </div>`;
@@ -683,6 +776,10 @@
     on("btnSync", "onclick", () => sincronizar(mesAtual ? "rapido" : "completo"));
     on("btnSync2", "onclick", () => sincronizar("completo"));
     on("fFunc", "onchange", (e) => { S.funcSel = e.target.value; render(); });
+    root.querySelectorAll("[data-legal]").forEach((b) => b.onclick = () => { S.legalTipo = b.dataset.legal; render(); });
+    on("lSoDia", "onclick", () => { S.legalSoDia = !S.legalSoDia; render(); });
+    on("lMin", "onchange", (e) => { S.minIntervalo = Math.max(15, Math.min(120, Number(e.target.value) || 60)); LS.set("mix.ponto.minIntervalo", String(S.minIntervalo)); render(); });
+    on("lCurtas", "onchange", (e) => { S.curtas = e.target.value === "1"; LS.set("mix.ponto.curtas", S.curtas ? "1" : "0"); render(); });
     on("btnXlsx", "onclick", () => exportar("xlsx"));
     on("btnPdf", "onclick", () => exportar("pdf"));
     on("eArq", "onchange", (e) => { const f = e.target.files && e.target.files[0]; if (f) enviarEnderecos(f); });
@@ -717,7 +814,7 @@
     root.querySelectorAll("[data-aba]").forEach((b) => b.onclick = () => { S.aba = b.dataset.aba; S.kpi = ""; S.heSoExcesso = false; render(); });
     // Cartões: abrem o detalhe correspondente e rolam a tela até ele.
     const DESTINO = { func: ["func", "secFunc"], bateu: ["dia", "secBateu"], nao: ["dia", "secNao"], batidas: ["batidas", "secBatidas"], impares: ["impares", "secImpares"],
-      he: ["he", "secHE"], excesso: ["he", "secHE"], casa: ["batidas", "secBatidas"], neg: ["neg", "secNeg"], ocorr: ["ocorr", "secOcorr"] };
+      he: ["he", "secHE"], excesso: ["he", "secHE"], casa: ["batidas", "secBatidas"], legal: ["legal", "secLegal"], neg: ["neg", "secNeg"], ocorr: ["ocorr", "secOcorr"] };
     root.querySelectorAll("[data-kpi]").forEach((b) => b.onclick = () => { const k = b.dataset.kpi; S.kpi = k; S.aba = DESTINO[k][0]; S.heSoExcesso = k === "excesso"; S.filtroOnde = k === "casa" ? "casa" : ""; S.alvo = DESTINO[k][1]; render(); });
     root.querySelectorAll("[data-onde]").forEach((b) => b.onclick = () => { S.filtroOnde = b.dataset.onde; S.kpi = S.filtroOnde === "casa" ? "casa" : "batidas"; render(); });
     root.querySelectorAll("[data-he]").forEach((b) => b.onclick = () => { S.heSoExcesso = b.dataset.he === "1"; S.kpi = S.heSoExcesso ? "excesso" : "he"; render(); });
