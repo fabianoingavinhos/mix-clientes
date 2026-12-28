@@ -197,7 +197,7 @@ A tela calcula as horas trabalhadas pelas batidas (entrada e saída aos pares): 
 
 ### Últimos 6 meses
 
-Acima das abas, o painel **Últimos 6 meses** mostra quatro gráficos (batidas ímpares, horas extras do mês, interjornada e intrajornada; as horas extras são as "Horas mensais positivas" do Ahgora, porque em mês fechado quase tudo vai para o banco e a linha "Hora extra" fica perto de zero), calculados no banco pela função `ponto_indicadores`. Tocar num mês abre aquele mês. Meses ainda sem batidas aparecem vazios, com o botão **Carregar agora** para buscá-los no Ahgora.
+Acima das abas, o painel **Últimos 6 meses** mostra quatro gráficos (batidas ímpares, hora extra lançada no mês, interjornada e intrajornada; em mês fechado quase tudo vai para o banco de horas e a hora extra lançada fica perto de zero, por isso a nota abaixo do gráfico mostra também as horas além do previsto), calculados no banco pela função `ponto_indicadores`. Tocar num mês abre aquele mês. Meses ainda sem batidas aparecem vazios, com o botão **Carregar agora** para buscá-los no Ahgora.
 
 ### Relatório diário por e-mail
 

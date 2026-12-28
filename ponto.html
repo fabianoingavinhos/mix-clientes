@@ -384,12 +384,12 @@
     return `<details class="dobra" id="histDet" ${S.histAberto ? "open" : ""}><summary>Últimos 6 meses <small>(até ${nomeMes(S.mes)} · toque num mês para abrir)</small></summary>
       <div class="hist">
         ${painel("Batidas ímpares", "dias com marcação faltando", "impares", (v) => fmtInt(v), semBat)}
-        ${painel("Horas além do previsto", "banco de horas + hora extra", "pos_min", (v) => fmtInt(Math.round(v / 60)) + "h", semTot)}
+        ${painel("Hora extra lançada", "horas lançadas como hora extra no mês", "he_min", (v) => fmtInt(Math.round(v / 60)) + "h", semTot)}
         ${painel("Interjornada", "descansos menores que 11h", "inter", (v) => fmtInt(v), semBat)}
         ${painel("Intrajornada", "dias sem o intervalo mínimo", "intra", (v) => fmtInt(v), semBat)}
       </div>
       ${faltam.length ? `<p class="nota">${faltam.length === 1 ? "O mês" : "Os meses"} ${faltam.map((h) => nomeMes(h.mes)).join(", ")} ainda não ${faltam.length === 1 ? "foi carregado" : "foram carregados"} do Ahgora.${GESTOR ? ` <button class="btn ghost sm" id="btnHist" ${S.carregandoHist ? "disabled" : ""}>${S.carregandoHist ? `Carregando ${nomeMes(S.carregandoHist)}…` : "Carregar agora"}</button>` : ""}</p>` : ""}
-      ${H.some((h) => h.com_totais) ? `<p class="nota"><b>Horas além do previsto</b> são todas as horas trabalhadas acima da jornada do dia ("Horas mensais positivas" do Ahgora): a maior parte vai para o banco de horas e só uma parte é lançada como hora extra. O cartão "Hora extra no mês" mostra apenas essa parte lançada: ${H.filter((h) => h.com_totais).map((h) => nomeMes(h.mes) + " " + fmtInt(Math.round((h.he_min || 0) / 60)) + "h").join(" · ")}.</p>` : ""}
+      ${H.some((h) => h.com_totais) ? `<p class="nota"><b>Hora extra lançada</b> é o mesmo número do cartão "Hora extra no mês" (linhas "Hora Extra" do Ahgora). Nos meses em que as horas a mais vão para o banco de horas, ela fica perto de zero. Horas trabalhadas além do previsto, somando banco e hora extra: ${H.filter((h) => h.com_totais).map((h) => nomeMes(h.mes) + " " + fmtInt(Math.round((h.pos_min || 0) / 60)) + "h").join(" · ")}.</p>` : ""}
       <p class="nota">Mesmas regras dos cartões e da aba Alertas legais, sem os filtros de departamento e funcionário. Interjornada e intrajornada contam só funcionários hoje ativos.</p>
     </details>`;
   }
@@ -717,9 +717,9 @@
       ${S.envio ? `<div class="msg info">${S.envio}</div>` : ""}
       ${g ? `<div class="msg info">Localizando endereços no mapa: ${g.feitos} de ${g.total}${g.falhas ? ` (${g.falhas} não encontrados)` : ""}. <button class="btn ghost sm" id="eParar" type="button">Parar</button><div class="progresso"><div style="width:${Math.round(g.feitos / Math.max(1, g.total) * 100)}%"></div></div></div>`
         : pend ? `<div class="msg warn">${pend} endereço(s) ainda sem ponto no mapa. <button class="btn sm" id="eGeo" type="button">Localizar ${pend} no mapa</button><br><small>A localização consulta o serviço público OpenStreetMap: só o texto do endereço é enviado, sem o nome do funcionário, um por segundo.</small></div>` : ""}
-      ${naoAchados && !g ? `<div class="msg warn">${naoAchados} endereço(s) não foram encontrados no mapa. Corrija o endereço na planilha e suba de novo, ou informe a latitude e a longitude na linha do funcionário.</div>` : ""}
+      ${naoAchados && !g ? `<div class="msg warn">${naoAchados} endereço(s) não foram encontrados no mapa. <button class="btn sm" id="eGeoDeNovo" type="button">Tentar de novo os ${naoAchados}</button><br>Se continuar sem achar, corrija o endereço na planilha e suba de novo, ou informe a latitude e a longitude na linha do funcionário.</div>` : ""}
       ${tabela([["Funcionário"], ["Endereço"], ["Situação"], ["Ponto no mapa"]], l, "Nenhum endereço cadastrado. Baixe o modelo, preencha a coluna Endereço e suba a planilha.")}
-      <p class="nota">Colunas aceitas na planilha: Matrícula (ou Nome), Endereço (ou Rua, Número, Bairro, Cidade, UF e CEP separados) e, se você já tiver, Latitude e Longitude. Subir de novo atualiza os endereços; quem não está na planilha fica como estava. Os endereços aparecem só para o administrador.</p>`;
+      <p class="nota">Colunas aceitas na planilha: Matrícula (ou Nome), Endereço (ou Rua, Número, Bairro, Cidade, UF e CEP separados) e, se você já tiver, Latitude e Longitude. Subir de novo atualiza os endereços; quem não está na planilha fica como estava. Os endereços aparecem só para o administrador. O mapa público costuma achar a rua, e não a casa: o ponto fica em algum trecho da rua, então um raio de 150 m pode deixar de fora quem mora numa rua comprida. Se quiser exatidão, informe a latitude e a longitude da casa na linha do funcionário.</p>`;
   }
 
   async function baixarModelo() {
@@ -781,19 +781,34 @@
   }
 
   // Transforma o endereço em ponto no mapa (OpenStreetMap), um por segundo.
-  async function localizarEnderecos() {
+  // Procura um endereço no OpenStreetMap. O texto completo (com bairro e CEP) falha muito, então tenta em seguida
+  // só rua + número + cidade, depois só rua + cidade e, por último, o CEP. Uma consulta por segundo.
+  async function buscarNoMapa(endereco) {
+    const partes = endereco.split(",").map((x) => x.trim()).filter(Boolean);
+    const cep = (endereco.match(/\d{5}-?\d{3}/) || [])[0] || "";
+    const iUF = partes.findIndex((x, i) => i > 0 && /^[A-Za-z]{2}$/.test(x)), cidade = iUF > 0 ? partes[iUF - 1] : "", uf = iUF > 0 ? partes[iUF].toUpperCase() : "";
+    const rua = partes[0] || "", num = /^\d/.test(partes[1] || "") ? partes[1].replace(/\D.*$/, "") : "";
+    const tentativas = [{ q: endereco }];
+    if (rua && cidade) { if (num) tentativas.push({ street: num + " " + rua, city: cidade, state: uf }); tentativas.push({ street: rua, city: cidade, state: uf }); }
+    if (cep) tentativas.push({ postalcode: cep });
+    for (const t of tentativas) {
+      try {
+        const p = new URLSearchParams({ format: "jsonv2", limit: "1", countrycodes: "br" }); for (const k in t) if (t[k]) p.set(k, t[k]);
+        const r = await fetch("https://nominatim.openstreetmap.org/search?" + p.toString(), { headers: { Accept: "application/json" } });
+        const j = r.ok ? await r.json() : [];
+        if (j && j[0]) { const lat = numero(j[0].lat), lng = numero(j[0].lon); if (pontoValido(lat, lng)) return [lat, lng]; }
+      } catch (_) { /* tenta a próxima forma */ }
+      await new Promise((ok) => setTimeout(ok, 1100));
+    }
+    return null;
+  }
+  async function localizarEnderecos(deNovo) {
     if (S.geo) return;
-    const fila = S.enderecos.filter((e) => !pontoValido(e.lat, e.lng) && e.endereco && e.situacao !== "nao_encontrado");
+    const fila = S.enderecos.filter((e) => !pontoValido(e.lat, e.lng) && e.endereco && (deNovo === true ? e.situacao === "nao_encontrado" : e.situacao !== "nao_encontrado"));
     S.geo = { total: fila.length, feitos: 0, falhas: 0, parar: false }; render();
     for (const e of fila) {
       if (S.geo.parar) break;
-      let lat = null, lng = null;
-      try {
-        const r = await fetch("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=br&q=" + encodeURIComponent(e.endereco), { headers: { Accept: "application/json" } });
-        const j = r.ok ? await r.json() : [];
-        if (j && j[0]) { lat = numero(j[0].lat); lng = numero(j[0].lon); }
-      } catch (_) { /* fica para a próxima tentativa */ }
-      const achou = pontoValido(lat, lng);
+      const ll = await buscarNoMapa(e.endereco), achou = !!ll, lat = achou ? ll[0] : null, lng = achou ? ll[1] : null;
       const novo = { matricula: e.matricula, lat: achou ? lat : null, lng: achou ? lng : null, situacao: achou ? "localizado" : "nao_encontrado", atualizado_em: new Date().toISOString() };
       const { error } = await sb.from("ponto_enderecos").update(novo).eq("matricula", e.matricula);
       if (!error) Object.assign(e, novo);
@@ -1037,7 +1052,8 @@
     on("btnPdf", "onclick", () => exportar("pdf"));
     on("eArq", "onchange", (e) => { const f = e.target.files && e.target.files[0]; if (f) enviarEnderecos(f); });
     on("eModelo", "onclick", baixarModelo);
-    on("eGeo", "onclick", localizarEnderecos);
+    on("eGeo", "onclick", () => localizarEnderecos());
+    on("eGeoDeNovo", "onclick", () => localizarEnderecos(true));
     on("eParar", "onclick", () => { if (S.geo) S.geo.parar = true; });
     on("eRaioSalvar", "onclick", async () => {
       const r = Math.max(20, Math.min(5000, Number(el("eRaio").value) || 150));
