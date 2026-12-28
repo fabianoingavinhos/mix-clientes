@@ -140,29 +140,31 @@ alter table public.ponto_afastamentos enable row level security;
 alter table public.ponto_alertas      enable row level security;
 alter table public.ponto_config       enable row level security;
 
+-- is_admin() vai dentro de (select ...) para ser avaliada uma vez por consulta, e não uma vez
+-- por linha (são milhares de batidas por mês).
 -- Não há política de escrita nas tabelas de dados: quem grava é a Edge Function,
 -- com a chave service_role (que ignora o RLS).
 drop policy if exists ponto_funcionarios_admin on public.ponto_funcionarios;
 drop policy if exists ponto_funcionarios_ver on public.ponto_funcionarios;
 create policy ponto_funcionarios_ver on public.ponto_funcionarios for select to authenticated
-  using (public.is_admin() or matricula in (select public.ponto_matriculas_visiveis()));
+  using ((select public.is_admin()) or matricula in (select public.ponto_matriculas_visiveis()));
 drop policy if exists ponto_batidas_admin on public.ponto_batidas;
 drop policy if exists ponto_batidas_ver on public.ponto_batidas;
 create policy ponto_batidas_ver on public.ponto_batidas for select to authenticated
-  using (public.is_admin() or pis in (select public.ponto_pis_visiveis()));
+  using ((select public.is_admin()) or pis in (select public.ponto_pis_visiveis()));
 drop policy if exists ponto_resultados_admin on public.ponto_resultados;
 drop policy if exists ponto_resultados_ver on public.ponto_resultados;
 create policy ponto_resultados_ver on public.ponto_resultados for select to authenticated
-  using (public.is_admin() or matricula in (select public.ponto_matriculas_visiveis()));
+  using ((select public.is_admin()) or matricula in (select public.ponto_matriculas_visiveis()));
 drop policy if exists ponto_sync_admin on public.ponto_sync;
 drop policy if exists ponto_sync_ver on public.ponto_sync;
 create policy ponto_sync_ver on public.ponto_sync for select to authenticated using (true);
 drop policy if exists ponto_escala_admin on public.ponto_escala;
-create policy ponto_escala_admin on public.ponto_escala for select to authenticated using (public.is_admin());
+create policy ponto_escala_admin on public.ponto_escala for select to authenticated using ((select public.is_admin()));
 drop policy if exists ponto_afastamentos_admin on public.ponto_afastamentos;
-create policy ponto_afastamentos_admin on public.ponto_afastamentos for select to authenticated using (public.is_admin());
+create policy ponto_afastamentos_admin on public.ponto_afastamentos for select to authenticated using ((select public.is_admin()));
 drop policy if exists ponto_alertas_admin on public.ponto_alertas;
-create policy ponto_alertas_admin on public.ponto_alertas for select to authenticated using (public.is_admin());
+create policy ponto_alertas_admin on public.ponto_alertas for select to authenticated using ((select public.is_admin()));
 
 -- A configuração (com o cron_token) não é lida direto pela tela: só pelas funções abaixo.
 create or replace function public.ponto_config_ler()
