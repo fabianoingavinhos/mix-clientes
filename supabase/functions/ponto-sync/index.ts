@@ -6,7 +6,7 @@
 //   PONTO_CRON_SECRET   opcional; o agendador normalmente usa o token de ponto_config
 // SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY já existem no ambiente da função.
 //
-// Quem pode chamar: um usuário logado com perfil "admin" (botões da tela) ou o
+// Quem pode chamar: o administrador ou um usuário com a rotina "ponto" (botões da tela), ou o
 // agendador (pg_cron), com o cabeçalho x-cron-secret igual a ponto_config.cron_token.
 //
 // Modos (corpo {"modo": ...}):
@@ -124,8 +124,9 @@ Deno.serve(async (req) => {
       const token = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
       const { data: u, error: eu } = await admin.auth.getUser(token);
       if (eu || !u?.user) return json({ erro: "Sessão inválida." }, 401);
-      const { data: perfil } = await admin.from("profiles").select("role").eq("id", u.user.id).maybeSingle();
-      if (!perfil || perfil.role !== "admin") return json({ erro: "Disponível só para o administrador." }, 403);
+      const { data: perfil } = await admin.from("profiles").select("role, permissoes").eq("id", u.user.id).maybeSingle();
+      const gestor = !!perfil && (perfil.role === "admin" || (Array.isArray(perfil.permissoes) && perfil.permissoes.includes("ponto")));
+      if (!gestor) return json({ erro: "Disponível só para quem administra o ponto." }, 403);
     }
     const chave = Deno.env.get("AHGORA_SOAP_KEY");
     if (!chave) return json({ erro: "Segredo AHGORA_SOAP_KEY não cadastrado na função." }, 500);
