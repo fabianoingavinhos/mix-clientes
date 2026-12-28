@@ -305,7 +305,8 @@ as $$
     select date_trunc('month', coalesce(p_fim, (now() at time zone 'America/Recife')::date))::date as m_fim,
            (now() at time zone 'America/Recife')::date as hoje,
            greatest(1, least(coalesce(p_meses, 6), 12)) as n,
-           (select public.ponto_gestor()) as gestor
+           ((select public.ponto_gestor()) or coalesce(nullif(current_setting('request.jwt.claim.role', true), ''),
+              nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'role') = 'service_role') as gestor  -- a função do relatório lê tudo
   ),
   meses as (select (par.m_fim - make_interval(months => g))::date as mes from par cross join lateral generate_series(0, par.n - 1) g),
   d as (
@@ -352,7 +353,43 @@ as $$
   from meses ms left join ind i on i.mes = ms.mes left join he h on h.mes = ms.mes;
 $$;
 revoke all on function public.ponto_indicadores(date, integer, integer) from public, anon;
-grant execute on function public.ponto_indicadores(date, integer, integer) to authenticated;
+grant execute on function public.ponto_indicadores(date, integer, integer) to authenticated, service_role;
+
+-- ------------------------------------------------------------
+-- RELATÓRIO DIÁRIO POR E-MAIL (função ponto-relatorio)
+-- Os destinatários ficam só no banco (cadastre pela tela, em Vínculos e alertas).
+-- ------------------------------------------------------------
+alter table public.ponto_config add column if not exists relatorio_ativo     boolean not null default true;
+alter table public.ponto_config add column if not exists relatorio_emails    text[]  not null default '{}';
+alter table public.ponto_config add column if not exists relatorio_remetente text;
+alter table public.ponto_config add column if not exists relatorio_ultimo    timestamptz;
+alter table public.ponto_config add column if not exists relatorio_status    text;
+
+create or replace function public.ponto_relatorio_ler()
+returns table (ativo boolean, emails text[], remetente text, ultimo timestamptz, status text)
+language sql stable security definer set search_path = public
+as $$
+  select c.relatorio_ativo, c.relatorio_emails, c.relatorio_remetente, c.relatorio_ultimo, c.relatorio_status
+  from public.ponto_config c where c.id = 1 and public.ponto_gestor();
+$$;
+create or replace function public.ponto_relatorio_gravar(p_ativo boolean, p_emails text[], p_remetente text)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+declare v_emails text[];
+begin
+  if not public.ponto_gestor() then raise exception 'Acesso negado'; end if;
+  select coalesce(array_agg(distinct e), '{}') into v_emails
+  from (select lower(btrim(x)) as e from unnest(coalesce(p_emails, '{}')) x) t
+  where e ~ '^[^[:space:]@<>,;]+@[^[:space:]@<>,;]+[.][^[:space:]@<>,;]+$';
+  if coalesce(array_length(v_emails, 1), 0) > 20 then raise exception 'No máximo 20 destinatários'; end if;
+  update public.ponto_config set relatorio_ativo = coalesce(p_ativo, true), relatorio_emails = v_emails,
+         relatorio_remetente = nullif(lower(btrim(coalesce(p_remetente, ''))), '') where id = 1;
+end $$;
+revoke all on function public.ponto_relatorio_ler() from public, anon;
+revoke all on function public.ponto_relatorio_gravar(boolean, text[], text) from public, anon;
+grant execute on function public.ponto_relatorio_ler() to authenticated;
+grant execute on function public.ponto_relatorio_gravar(boolean, text[], text) to authenticated;
 
 -- ------------------------------------------------------------
 -- REGISTRO DE ACESSO À TELA DE PONTO (Administração → Uso)
@@ -516,6 +553,8 @@ begin
   create extension if not exists pg_cron;
   perform cron.schedule('ponto-rapido',   '*/10 8-23 * * *',   format(v_cmd, v_url, '{"modo":"rapido"}'));
   perform cron.schedule('ponto-completo', '7 8-23 * * *',      format(v_cmd, v_url, '{"modo":"completo"}'));
+  -- relatório do dia anterior por e-mail, todo dia às 07:00 de Recife (10:00 UTC)
+  perform cron.schedule('ponto-relatorio', '0 10 * * *',       format(v_cmd, replace(v_url, 'ponto-sync', 'ponto-relatorio'), '{"modo":"enviar"}'));
   perform cron.schedule('ponto-escala',   '3-59/10 * * * *',   format(v_cmd, v_url, '{"modo":"escala"}'));
 exception when others then
   raise notice 'Agendamento automático não criado (%). Ative pg_cron e pg_net em Database > Extensions e execute de novo.', sqlerrm;

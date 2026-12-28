@@ -156,7 +156,7 @@
   const semanaDe = (iso) => { const d = new Date(iso + "T12:00:00"), k = (d.getDay() + 6) % 7; d.setDate(d.getDate() - k); const f = (x) => x.getFullYear() + "-" + p2(x.getMonth() + 1) + "-" + p2(x.getDate()); const ini = f(d); d.setDate(d.getDate() + 6); return [ini, f(d)]; };
   const LIMITE_SEMANA = 44 * 60; // jornada semanal máxima (Constituição, art. 7º, XIII)
   const S = {
-    mes: hoje.slice(0, 7), dia: hoje, dep: "", q: "", hist: null, histAberto: LS.get("mix.ponto.hist", "1") === "1", carregandoHist: false, aba: GESTOR ? "dia" : "func", funcSel: p.ponto_matricula || "", kpi: "", heSoExcesso: false, alvo: "",
+    mes: hoje.slice(0, 7), dia: hoje, dep: "", q: "", rel: null, relDia: "", relOcupado: "", relConfirma: false, hist: null, histAberto: LS.get("mix.ponto.hist", "1") === "1", carregandoHist: false, aba: GESTOR ? "dia" : "func", funcSel: p.ponto_matricula || "", kpi: "", heSoExcesso: false, alvo: "",
     usuarios: [], cfg: null, onde: new Map(), raio: 150, enderecos: [], filtroOnde: "", geo: null, envio: "", exportando: "", jorAberto: false, escala: new Map(), legalTipo: "", legalSoDia: false, jornadas: new Map(), alertasHoje: [],
     grafico: LS.get("mix.ponto.grafico", "1") === "1",
     minIntervalo: Math.max(15, Number(LS.get("mix.ponto.minIntervalo", "60")) || 60), curtas: LS.get("mix.ponto.curtas", "0") === "1",
@@ -182,6 +182,8 @@
       if (GESTOR) {
         const cf = await sb.rpc("ponto_config_ler");
         if (!cf.error) S.cfg = (cf.data || [])[0] || null;
+        const rl = await sb.rpc("ponto_relatorio_ler").then((x) => x, () => ({ error: true }));
+        S.rel = rl.error ? null : ((rl.data || [])[0] || null);
         const es = await tudo("ponto_escala", "matricula,data,escala,jornada", (q) => q.gte("data", ini).lte("data", fim).order("matricula").order("data")).catch(() => null);
         S.escala = new Map(); if (es) for (const e of es) if (e.escala) S.escala.set(e.matricula + "|" + e.data, e.escala + "||" + (e.jornada || ""));
         const [jo, al] = await Promise.all([sb.from("ponto_jornadas").select("escala,jornada,entrada,intervalo_ini,intervalo_fim,saida"), sb.from("ponto_alertas").select("pis,entrada_prevista").eq("data", hoje)]);
@@ -382,12 +384,12 @@
     return `<details class="dobra" id="histDet" ${S.histAberto ? "open" : ""}><summary>Últimos 6 meses <small>(até ${nomeMes(S.mes)} · toque num mês para abrir)</small></summary>
       <div class="hist">
         ${painel("Batidas ímpares", "dias com marcação faltando", "impares", (v) => fmtInt(v), semBat)}
-        ${painel("Horas extras no mês", "horas além do previsto (banco + pagas)", "pos_min", (v) => fmtInt(Math.round(v / 60)) + "h", semTot)}
+        ${painel("Horas além do previsto", "banco de horas + hora extra", "pos_min", (v) => fmtInt(Math.round(v / 60)) + "h", semTot)}
         ${painel("Interjornada", "descansos menores que 11h", "inter", (v) => fmtInt(v), semBat)}
         ${painel("Intrajornada", "dias sem o intervalo mínimo", "intra", (v) => fmtInt(v), semBat)}
       </div>
       ${faltam.length ? `<p class="nota">${faltam.length === 1 ? "O mês" : "Os meses"} ${faltam.map((h) => nomeMes(h.mes)).join(", ")} ainda não ${faltam.length === 1 ? "foi carregado" : "foram carregados"} do Ahgora.${GESTOR ? ` <button class="btn ghost sm" id="btnHist" ${S.carregandoHist ? "disabled" : ""}>${S.carregandoHist ? `Carregando ${nomeMes(S.carregandoHist)}…` : "Carregar agora"}</button>` : ""}</p>` : ""}
-      ${H.some((h) => h.com_totais) ? `<p class="nota"><b>Horas extras</b> aqui são as horas trabalhadas além do previsto ("Horas mensais positivas" do Ahgora), vão elas para o banco de horas ou para pagamento. Lançadas como hora extra a pagar: ${H.filter((h) => h.com_totais).map((h) => nomeMes(h.mes) + " " + fmtInt(Math.round((h.he_min || 0) / 60)) + "h").join(" · ")} (é o número do cartão "Hora extra no mês").</p>` : ""}
+      ${H.some((h) => h.com_totais) ? `<p class="nota"><b>Horas além do previsto</b> são todas as horas trabalhadas acima da jornada do dia ("Horas mensais positivas" do Ahgora): a maior parte vai para o banco de horas e só uma parte é lançada como hora extra. O cartão "Hora extra no mês" mostra apenas essa parte lançada: ${H.filter((h) => h.com_totais).map((h) => nomeMes(h.mes) + " " + fmtInt(Math.round((h.he_min || 0) / 60)) + "h").join(" · ")}.</p>` : ""}
       <p class="nota">Mesmas regras dos cartões e da aba Alertas legais, sem os filtros de departamento e funcionário. Interjornada e intrajornada contam só funcionários hoje ativos.</p>
     </details>`;
   }
@@ -529,7 +531,23 @@
     const l = S.usuarios.map((u) => `<tr><td data-l="Usuário">${esc(u.nome)}<br><small class="muted">${esc(u.login)}</small></td><td data-l="Perfil">${esc((Mix.ROLE_LABEL || {})[u.role] || u.role)}</td>
       <td data-l="Cadastro no Ahgora"><select data-vinc="${esc(u.id)}" style="max-width:340px"><option value="">— sem vínculo —</option>${ativos.map((f) => `<option value="${esc(f.matricula)}"${f.matricula === u.ponto_matricula ? " selected" : ""}>${esc(f.nome)} (${esc(f.matricula)})</option>`).join("")}</select></td></tr>`);
     const sugestoes = S.usuarios.filter((u) => !u.ponto_matricula).map((u) => [u, ativos.filter((f) => semAcento(f.nome) === semAcento(u.nome) && !usados.has(f.matricula))]).filter(([, fs]) => fs.length === 1);
-    return `<h2 class="sec">Alertas de quem não bateu o ponto</h2>
+    const rel = S.rel, ontem = (() => { const d = new Date(hoje + "T12:00:00"); d.setDate(d.getDate() - 1); return d.getFullYear() + "-" + p2(d.getMonth() + 1) + "-" + p2(d.getDate()); })();
+    const relDia = S.relDia || ontem, nDest = rel ? (rel.emails || []).length : 0;
+    const relatorio = !rel ? "" : `<h2 class="sec">Relatório diário por e-mail</h2>
+      <div class="pt-toolbar" style="margin-top:0;align-items:flex-start">
+        <label>Envio automático às 7:00<select id="rAtivo"><option value="1"${rel.ativo ? " selected" : ""}>Ligado</option><option value="0"${rel.ativo ? "" : " selected"}>Desligado</option></select></label>
+        <label>Sai do e-mail<input type="email" id="rDe" value="${esc(rel.remetente || "")}" placeholder="caixa@suaempresa.com.br" style="min-width:230px"></label>
+        <label style="flex:1 1 320px">Destinatários (um por linha)<textarea id="rPara" rows="4" style="width:100%;font:inherit;padding:8px;border:1px solid var(--line);border-radius:8px" placeholder="nome@suaempresa.com.br">${esc((rel.emails || []).join("\n"))}</textarea></label>
+        <button class="btn sm" id="rSalvar" style="align-self:flex-end">Salvar</button>
+      </div>
+      <div class="pt-toolbar" style="margin-top:0">
+        <label>Dia do relatório<input type="date" id="rDia" value="${esc(relDia)}" max="${hoje}"></label>
+        <button class="btn ghost sm" id="rPrevia" ${S.relOcupado ? "disabled" : ""}>${S.relOcupado === "previa" ? "Gerando o PDF…" : "⬇ Baixar o PDF"}</button>
+        ${S.relConfirma ? `<button class="btn sm" id="rEnviarSim" ${S.relOcupado ? "disabled" : ""}>${S.relOcupado === "enviar" ? "Enviando…" : `Confirmar envio para ${nDest} destinatário(s)`}</button><button class="btn ghost sm" id="rEnviarNao" ${S.relOcupado ? "disabled" : ""}>Cancelar</button>`
+          : `<button class="btn ghost sm" id="rEnviar" ${S.relOcupado || !nDest ? "disabled" : ""}>✉ Enviar agora por e-mail</button>`}
+      </div>
+      <p class="nota">Todo dia às 7:00 sai o relatório do dia anterior, em PDF, para os destinatários acima: indicadores do dia, alertas legais, batidas ímpares, quem bateu e quem não bateu, horas trabalhadas no dia, na semana e no mês, e os últimos meses. ${rel.ultimo ? `Último envio: <b>${esc(new Date(rel.ultimo).toLocaleString("pt-BR", { timeZone: "America/Recife", dateStyle: "short", timeStyle: "short" }))}</b> · ${esc(rel.status || "")}.` : "Nenhum envio feito ainda."} A senha da caixa de e-mail fica guardada só no Supabase (segredo SMTP_SENHA da função ponto-relatorio).</p>`;
+    return `${relatorio}<h2 class="sec">Alertas de quem não bateu o ponto</h2>
       <div class="pt-toolbar" style="margin-top:0">
         <label>Alertas<select id="cAtivo"><option value="1"${cfg.alertas_ativos ? " selected" : ""}>Ligados</option><option value="0"${cfg.alertas_ativos ? "" : " selected"}>Desligados</option></select></label>
         <label>Tolerância após a entrada (min)<input type="number" id="cTol" min="0" max="240" step="5" value="${Number(cfg.tolerancia_min) || 0}"></label>
@@ -1028,6 +1046,38 @@
       render();
     });
     root.querySelectorAll("input.ll").forEach((x) => x.onchange = () => definirPonto(x.dataset.ll, x.value));
+    on("rSalvar", "onclick", async () => {
+      const emails = el("rPara").value.split(/[\n,;]+/).map((x) => x.trim().toLowerCase()).filter(Boolean);
+      const ruins = emails.filter((e) => !/^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/.test(e));
+      if (ruins.length) { S.erro = "E-mail inválido: " + ruins.join(", "); render(); return; }
+      const { error } = await sb.rpc("ponto_relatorio_gravar", { p_ativo: el("rAtivo").value === "1", p_emails: emails, p_remetente: el("rDe").value.trim() });
+      if (error) S.erro = "Não foi possível salvar: " + error.message;
+      else { const rl = await sb.rpc("ponto_relatorio_ler"); S.rel = rl.error ? S.rel : ((rl.data || [])[0] || S.rel); S.erro = ""; if (Mix.toast) Mix.toast("Relatório salvo"); }
+      render();
+    });
+    const rd = el("rDia"); if (rd) rd.onchange = () => { S.relDia = rd.value; S.relConfirma = false; render(); };
+    const relatorioChamar = async (modo) => {
+      S.relOcupado = modo; S.erro = ""; render();
+      const { data, error } = await sb.functions.invoke("ponto-relatorio", { body: { modo, data: S.relDia || undefined } }).then((x) => x, (e) => ({ error: e }));
+      let falha = "";
+      if (error) { falha = error.message || String(error); try { const j = await error.context.json(); if (j && j.erro) falha = j.erro; } catch (_) {} }
+      else if (data && data.erro) falha = data.erro;
+      S.relOcupado = ""; S.relConfirma = false;
+      if (falha) S.erro = (modo === "previa" ? "Não foi possível gerar o PDF: " : "Não foi possível enviar o relatório: ") + falha;
+      else if (modo === "previa") {
+        const bin = atob(data.pdf_base64), bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" })), a = document.createElement("a");
+        a.href = url; a.download = data.nome || "ponto.pdf"; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+      } else {
+        const rl = await sb.rpc("ponto_relatorio_ler"); if (!rl.error) S.rel = (rl.data || [])[0] || S.rel;
+        if (Mix.toast) Mix.toast("Relatório enviado para " + (data.enviados || []).length + " destinatário(s)" + ((data.recusados || []).length ? "; recusados: " + data.recusados.join(", ") : ""));
+      }
+      render();
+    };
+    on("rPrevia", "onclick", () => relatorioChamar("previa"));
+    on("rEnviar", "onclick", () => { S.relConfirma = true; render(); });
+    on("rEnviarNao", "onclick", () => { S.relConfirma = false; render(); });
+    on("rEnviarSim", "onclick", () => relatorioChamar("enviar"));
     on("cSalvar", "onclick", async () => {
       const ativos = el("cAtivo").value === "1", tol = Math.max(0, Math.min(240, Number(el("cTol").value) || 0));
       const { error } = await sb.rpc("ponto_config_gravar", { p_alertas_ativos: ativos, p_tolerancia_min: tol });

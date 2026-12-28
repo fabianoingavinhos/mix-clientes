@@ -199,6 +199,14 @@ A tela calcula as horas trabalhadas pelas batidas (entrada e saída aos pares): 
 
 Acima das abas, o painel **Últimos 6 meses** mostra quatro gráficos (batidas ímpares, horas extras do mês, interjornada e intrajornada; as horas extras são as "Horas mensais positivas" do Ahgora, porque em mês fechado quase tudo vai para o banco e a linha "Hora extra" fica perto de zero), calculados no banco pela função `ponto_indicadores`. Tocar num mês abre aquele mês. Meses ainda sem batidas aparecem vazios, com o botão **Carregar agora** para buscá-los no Ahgora.
 
+### Relatório diário por e-mail
+
+A função `ponto-relatorio` monta o relatório do dia anterior em PDF (indicadores do dia, alertas legais, batidas ímpares, quem bateu e quem não bateu, horas trabalhadas no dia, na semana e no mês, pendências do mês e últimos meses) e envia por e-mail todo dia às 7:00 (agendamento `ponto-relatorio` no pg_cron).
+
+- **Destinatários e remetente:** em **Controle de ponto → Vínculos e alertas → Relatório diário por e-mail**. Ficam só no banco, não no repositório. Ali também dá para baixar o PDF de qualquer dia e enviar na hora.
+- **Envio:** SMTP da caixa remetente (padrão Locaweb: `email-ssl.com.br`, porta 465). Cadastre o segredo `SMTP_SENHA` na função; `SMTP_HOST`, `SMTP_PORTA` e `SMTP_USUARIO` são opcionais.
+- **Publicação:** crie a função `ponto-relatorio` com o conteúdo de `supabase/functions/ponto-relatorio/index.ts` e desligue "Verify JWT" (a própria função confere quem chama).
+
 ### Registro de acesso
 
 Cada abertura da tela de ponto fica registrada (quem e quando) e aparece em **Administração → Uso → Acessos ao Controle de ponto**, visível só para o administrador.
