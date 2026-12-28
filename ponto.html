@@ -77,6 +77,7 @@
   .vazio-t { padding:18px; color:var(--muted); text-align:center; }
   .msg.info { background:#eef3fb; color:#1f3d6e; }
   .nota { font-size:12.5px; color:var(--muted); margin:8px 0 0; }
+  tr.semana td { background: var(--brand-soft, #f6eef0); font-size: 12.5px; border-top: 2px solid var(--line, #e5e7eb); }
 </style>
 </head>
 <body>
@@ -126,6 +127,24 @@
 
   // ---------------------------------------------------------------- estado
   const hoje = hojeRecife();
+  // ---- horas trabalhadas, calculadas pelas batidas (entrada/saída aos pares)
+  const emMin = (h) => +h.slice(0, 2) * 60 + +h.slice(3, 5);
+  const agoraMin = () => { const t = new Date().toLocaleTimeString("en-GB", { timeZone: "America/Recife", hour: "2-digit", minute: "2-digit" }); return emMin(t); };
+  // Devolve { min, parcial, andamento } ou null (sem batida, ou jornada que vira a noite e não dá para parear no mesmo dia).
+  const trabDia = (hs, d) => {
+    if (!hs || !hs.length) return null;
+    const m = hs.map(emMin).sort((a, b) => a - b);
+    if (m[0] < 240) return { min: null, noturno: true };
+    let min = 0; for (let i = 0; i + 1 < m.length; i += 2) min += m[i + 1] - m[i];
+    const impar = m.length % 2 === 1;
+    if (impar && d === hoje) { const ag = agoraMin(); if (ag > m[m.length - 1]) min += ag - m[m.length - 1]; return { min, andamento: true }; }
+    return { min, parcial: impar };
+  };
+  const seloTrab = (t) => !t ? "—" : t.noturno ? `<span class="muted" title="Jornada que vira a noite: as batidas não fecham no mesmo dia">noturno</span>`
+    : fmtH(t.min) + (t.andamento ? ` <span class="badge warn" title="Ainda em jornada: contado até agora">até agora</span>` : t.parcial ? ` <span class="badge warn" title="Falta uma marcação: só os pares completos foram contados">parcial</span>` : "");
+  // Semana de segunda a domingo que contém o dia (datas AAAA-MM-DD).
+  const semanaDe = (iso) => { const d = new Date(iso + "T12:00:00"), k = (d.getDay() + 6) % 7; d.setDate(d.getDate() - k); const f = (x) => x.getFullYear() + "-" + p2(x.getMonth() + 1) + "-" + p2(x.getDate()); const ini = f(d); d.setDate(d.getDate() + 6); return [ini, f(d)]; };
+  const LIMITE_SEMANA = 44 * 60; // jornada semanal máxima (Constituição, art. 7º, XIII)
   const S = {
     mes: hoje.slice(0, 7), dia: hoje, dep: "", q: "", aba: GESTOR ? "dia" : "func", funcSel: p.ponto_matricula || "", kpi: "", heSoExcesso: false, alvo: "",
     usuarios: [], cfg: null, onde: new Map(), raio: 150, enderecos: [], filtroOnde: "", geo: null, envio: "", exportando: "", jorAberto: false, escala: new Map(), legalTipo: "", legalSoDia: false, jornadas: new Map(), alertasHoje: [],
@@ -310,10 +329,11 @@
     const selos = (pis) => { const l = c.porMat.get(pis); if (!l) return ""; return (l.ferias ? ` <span class="badge gray">férias no mês</span>` : "") + (l.atestado ? ` <span class="badge gray">atestado no mês</span>` : ""); };
     const bateu = c.bateram.map((x) => `<tr><td data-l="Funcionário">${nomeF(x.f)}${x.f.ativo || x.f.semCadastro ? "" : ` <span class="badge gray">demitido</span>`}</td><td data-l="Departamento">${esc(x.f.departamento || "—")}</td>
       <td data-l="Batidas" class="horas">${horas(c, x.f.pis, S.dia, x.horas)}</td><td data-l="Origem">${origemDia(c, x.f.pis, S.dia)}</td>${c.temOnde ? `<td data-l="Onde bateu">${ondeDia(x.f.pis, S.dia, x.horas)}</td>` : ""}
+      <td data-l="Trabalhado" class="num horas">${seloTrab(trabDia(x.horas, S.dia))}</td>
       <td data-l="Situação">${x.horas.length % 2 ? `<span class="badge warn">${S.dia === hoje ? "em jornada" : "ímpar"}</span>` : `<span class="badge ok">par</span>`}</td></tr>`);
     const nao = c.naoBateram.map((f) => `<tr><td data-l="Funcionário">${nomeF(f)}${selos(f.pis)}</td><td data-l="Departamento">${esc(f.departamento || "—")}</td><td data-l="Cargo">${esc(f.cargo || "—")}</td></tr>`);
     return `<div class="duas">
-      <div><h2 class="sec alvo" id="secBateu">Quem bateu <small>(${c.bateram.length})</small></h2>${tabela([["Funcionário"], ["Departamento"], ["Batidas"], ["Origem"], ...(c.temOnde ? [["Onde bateu"]] : []), ["Situação"]], bateu, "Nenhuma batida neste dia.")}</div>
+      <div><h2 class="sec alvo" id="secBateu">Quem bateu <small>(${c.bateram.length})</small></h2>${tabela([["Funcionário"], ["Departamento"], ["Batidas"], ["Origem"], ...(c.temOnde ? [["Onde bateu"]] : []), ["Trabalhado", "num"], ["Situação"]], bateu, "Nenhuma batida neste dia.")}</div>
       <div><h2 class="sec alvo" id="secNao">Quem não bateu <small>(${c.naoBateram.length})</small></h2>${tabela([["Funcionário"], ["Departamento"], ["Cargo"]], nao, "Todos os funcionários ativos bateram ponto.")}
         <p class="nota">Toque num horário para ver no mapa onde a batida foi feita. A coluna Origem diz se a pessoa bateu no celular ou num ponto compartilhado. Sem batida não quer dizer falta: folgas, escalas e afastamentos não entram nesta lista. Os selos indicam férias ou atestado lançados em algum dia do mês.</p></div>
     </div>`;
@@ -368,16 +388,24 @@
     const l = c.porMat.get(f.pis) || {};
     const r = S.res.get(f.matricula) || {};
     const [ano, mes] = S.mes.split("-").map(Number), n = new Date(ano, mes, 0).getDate();
-    let comBatida = 0, impares = 0;
-    const linhas = Array.from({ length: n }, (_, i) => S.mes + "-" + p2(i + 1)).map((d) => {
+    let comBatida = 0, impares = 0, mesMin = 0, semMin = 0, semDias = 0, semIni = null;
+    const fechaSemana = (fim) => { const t = `<tr class="semana"><td data-l="Dia"><b>Total da semana</b></td><td data-l="Período"><b>${dataBR(semIni).slice(0, 5)} a ${dataBR(fim).slice(0, 5)}</b></td><td data-l="Dias">${semDias} dia(s) com batida</td><td></td>${c.temOnde ? "<td></td>" : ""}<td></td><td data-l="Trabalhado" class="num horas"><b>${fmtH(semMin)}</b></td><td>${semMin > LIMITE_SEMANA ? `<span class="badge bad">acima de 44h</span>` : ""}</td></tr>`; semMin = 0; semDias = 0; semIni = null; return t; };
+    const [semSelIni, semSelFim] = semanaDe(S.dia); let semSel = 0;
+    const linhas = Array.from({ length: n }, (_, i) => S.mes + "-" + p2(i + 1)).flatMap((d, i) => {
       const hs = c.pessoaDia.get(f.pis + "|" + d) || [], ds = diaSemana(d), futuro = d > hoje;
+      const t = trabDia(hs, d);
+      if (semIni == null) semIni = d;
+      if (t && t.min != null) { mesMin += t.min; semMin += t.min; if (d >= semSelIni && d <= semSelFim) semSel += t.min; }
+      if (hs.length) semDias++;
       if (hs.length) comBatida++;
       if (hs.length % 2 && d !== hoje) impares++;
       const sit = futuro ? "" : !hs.length ? (ds === 0 ? `<span class="badge gray">sem batida</span>` : `<span class="badge bad">sem batida</span>`)
         : hs.length % 2 ? `<span class="badge warn">${d === hoje ? "em jornada" : "ímpar"}</span>` : `<span class="badge ok">ok</span>`;
-      return `<tr${d === hoje ? ` style="background:var(--brand-soft)"` : ""}><td data-l="Dia" class="horas">${dataBR(d)}</td><td data-l="Dia da semana">${DIAS[ds]}</td>
-        <td data-l="Batidas" class="horas">${hs.length ? horas(c, f.pis, d, hs) : "—"}</td><td data-l="Origem">${hs.length ? origemDia(c, f.pis, d) : ""}</td>${c.temOnde ? `<td data-l="Onde bateu">${hs.length ? ondeDia(f.pis, d, hs) : ""}</td>` : ""}<td data-l="Qtd." class="num">${hs.length || ""}</td><td data-l="Situação">${sit}</td></tr>`;
+      const linha = `<tr${d === hoje ? ` style="background:var(--brand-soft)"` : ""}><td data-l="Dia" class="horas">${dataBR(d)}</td><td data-l="Dia da semana">${DIAS[ds]}</td>
+        <td data-l="Batidas" class="horas">${hs.length ? horas(c, f.pis, d, hs) : "—"}</td><td data-l="Origem">${hs.length ? origemDia(c, f.pis, d) : ""}</td>${c.temOnde ? `<td data-l="Onde bateu">${hs.length ? ondeDia(f.pis, d, hs) : ""}</td>` : ""}<td data-l="Qtd." class="num">${hs.length || ""}</td><td data-l="Trabalhado" class="num horas">${hs.length ? seloTrab(t) : ""}</td><td data-l="Situação">${sit}</td></tr>`;
+      return [linha, ...(ds === 0 || i === n - 1 ? [fechaSemana(d)] : [])];
     });
+    const tDia = trabDia(c.pessoaDia.get(f.pis + "|" + S.dia) || [], S.dia);
     const v = (re) => { for (const k in r) if (re.test(k) && !/\(dias\)/i.test(k)) return r[k]; return null; };
     return `<h2 class="sec alvo" id="secFunc">Ponto diário${lista.length > 1 ? " por funcionário" : ""}</h2>
       ${lista.length > 1 ? `<div class="pt-toolbar" style="margin-top:0"><label>Funcionário<select id="fFunc">${lista.map((x) => `<option value="${esc(x.matricula)}"${x.matricula === f.matricula ? " selected" : ""}>${esc(x.nome)}</option>`).join("")}</select></label></div>` : ""}
@@ -385,12 +413,45 @@
       <div class="kpis">
         <div class="kpi"><div class="l">Dias com batida</div><div class="v">${comBatida}</div><div class="s">em ${esc(S.mes.slice(5))}/${esc(S.mes.slice(0, 4))}</div></div>
         <div class="kpi ${impares ? "warn" : "ok"}"><div class="l">Batidas ímpares</div><div class="v">${impares}</div><div class="s">dias com marcação faltando</div></div>
-        <div class="kpi"><div class="l">Horas trabalhadas</div><div class="v">${esc(v(/^horas trabalhadas$/i) || "—")}</div><div class="s">previstas: ${esc(v(/^horas previstas$/i) || "—")}</div></div>
+        <div class="kpi"><div class="l">Trabalhado em ${dataBR(S.dia).slice(0, 5)}</div><div class="v">${tDia && tDia.min != null ? fmtH(tDia.min) : "—"}</div><div class="s">${tDia && tDia.andamento ? "em jornada, contado até agora" : tDia && tDia.parcial ? "marcação faltando" : "pelas batidas do dia"}</div></div>
+        <div class="kpi ${semSel > LIMITE_SEMANA ? "bad" : ""}"><div class="l">Trabalhado na semana</div><div class="v">${fmtH(semSel)}</div><div class="s">${dataBR(semSelIni).slice(0, 5)} a ${dataBR(semSelFim).slice(0, 5)}${semSel > LIMITE_SEMANA ? " · acima de 44h" : ""}</div></div>
+        <div class="kpi"><div class="l">Trabalhado no mês</div><div class="v">${fmtH(mesMin)}</div><div class="s">Ahgora: ${esc(v(/^horas trabalhadas$/i) || "—")} · previstas: ${esc(v(/^horas previstas$/i) || "—")}</div></div>
         <div class="kpi"><div class="l">Hora extra</div><div class="v">${l.heTotal ? fmtH(l.heTotal) : "—"}</div><div class="s">no mês</div></div>
         <div class="kpi ${(l.saldo || 0) < 0 ? "bad" : ""}"><div class="l">Saldo do banco</div><div class="v">${fmtH(l.saldo ?? null)}</div><div class="s">banco no mês: ${fmtH(l.bancoMes ?? null)}</div></div>
         <div class="kpi ${l.falta || l.atraso ? "warn" : ""}"><div class="l">Faltas e atrasos</div><div class="v">${esc(l.falta || "—")}</div><div class="s">atrasos: ${esc(l.atraso || "—")}</div></div>
       </div>
-      ${tabela([["Dia"], ["Dia da semana"], ["Batidas"], ["Origem"], ...(c.temOnde ? [["Onde bateu"]] : []), ["Qtd.", "num"], ["Situação"]], linhas, "")}`;
+      ${tabela([["Dia"], ["Dia da semana"], ["Batidas"], ["Origem"], ...(c.temOnde ? [["Onde bateu"]] : []), ["Qtd.", "num"], ["Trabalhado", "num"], ["Situação"]], linhas, "")}
+      <p class="nota">Horas trabalhadas calculadas pelas batidas (entrada e saída aos pares). Dia com marcação faltando conta só os pares completos; jornada que vira a noite não é somada. Quem não bate o intervalo tem o intervalo contado como trabalhado. A semana vai de segunda a domingo e considera só os dias deste mês. O total oficial do mês é o do Ahgora.</p>`;
+  }
+
+  // Horas trabalhadas de todos: no dia escolhido, na semana dele e no mês.
+  function abaHoras(c) {
+    const [ini, fim] = semanaDe(S.dia);
+    const linhas = c.ativos.map((f) => {
+      let dia = null, sem = 0, mes = 0, dias = 0, falha = 0;
+      for (const [k, hs] of c.pessoaDia) {
+        if (!k.startsWith(f.pis + "|")) continue;
+        const d = k.slice(-10), t = trabDia(hs, d);
+        if (d === S.dia) dia = t;
+        if (!t || t.min == null) continue;
+        dias++; mes += t.min; if (t.parcial) falha++;
+        if (d >= ini && d <= fim) sem += t.min;
+      }
+      const r = S.res.get(f.matricula) || {}; let oficial = null; for (const n in r) if (/^horas trabalhadas$/i.test(n)) oficial = r[n];
+      return { f, dia, sem, mes, dias, falha, oficial };
+    }).filter((l) => l.dias).sort((a, b) => b.sem - a.sem || b.mes - a.mes || a.f.nome.localeCompare(b.f.nome, "pt"));
+    const acima = linhas.filter((l) => l.sem > LIMITE_SEMANA).length;
+    const tr = linhas.map((l) => `<tr><td data-l="Funcionário">${nomeF(l.f)}</td><td data-l="Departamento">${esc(l.f.departamento || "—")}</td>
+      <td data-l="No dia" class="num horas">${seloTrab(l.dia)}</td>
+      <td data-l="Na semana" class="num horas">${fmtH(l.sem)}${l.sem > LIMITE_SEMANA ? ` <span class="badge bad">acima de 44h</span>` : ""}</td>
+      <td data-l="No mês" class="num horas">${fmtH(l.mes)}</td><td data-l="Dias" class="num">${l.dias}</td>
+      <td data-l="Média por dia" class="num horas">${fmtH(Math.round(l.mes / l.dias))}</td>
+      <td data-l="Mês no Ahgora" class="num horas">${esc(l.oficial || "—")}</td>
+      <td data-l="Marcação faltando" class="num">${l.falha ? `<span class="badge warn">${l.falha} dia(s)</span>` : ""}</td></tr>`);
+    return `<h2 class="sec alvo" id="secHoras">Horas trabalhadas <small>(${linhas.length} funcionário(s)${acima ? ` · ${acima} acima de 44h na semana` : ""})</small></h2>
+      <p class="sub" style="margin:4px 0 8px">Dia <b>${dataBR(S.dia)}</b> · semana de <b>${dataBR(ini).slice(0, 5)} a ${dataBR(fim).slice(0, 5)}</b> · mês <b>${esc(S.mes.slice(5))}/${esc(S.mes.slice(0, 4))}</b>. Troque o dia no filtro para ver outra semana.</p>
+      ${tabela([["Funcionário"], ["Departamento"], ["No dia", "num"], ["Na semana", "num"], ["No mês", "num"], ["Dias", "num"], ["Média por dia", "num"], ["Mês no Ahgora", "num"], ["Marcação faltando", "num"]], tr, "Nenhuma batida neste mês.")}
+      <p class="nota">Calculado pelas batidas (entrada e saída aos pares). Dia com marcação faltando conta só os pares completos; jornada que vira a noite não é somada. Quem não bate o intervalo tem o intervalo contado como trabalhado. A semana vai de segunda a domingo e considera só os dias deste mês. Toque no nome para ver dia a dia. O total oficial é a coluna do Ahgora.</p>`;
   }
   // Administrador: liga cada usuário do app ao seu cadastro no Ahgora e ajusta os alertas.
   const semAcento = (t) => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim().toUpperCase();
@@ -842,11 +903,11 @@
           <button type="button" data-kpi="ocorr" class="kpi ${c.ocorr.length ? "warn" : "ok"}${S.kpi === "ocorr" ? " sel" : ""}"><div class="l">Faltas e atrasos</div><div class="v">${fmtInt(c.ocorr.length)}</div><div class="s">funcionário(s) com ocorrência</div></button>
         </div>
         <div class="abas principal" role="tablist" id="abasP">
-          ${[["dia", "Quem bateu e quem não bateu", ""], ["batidas", "Dia e hora das batidas", c.doDia.length], ["func", "Ponto diário por funcionário", ""], ["impares", "Batidas ímpares", c.diasImpares], ["he", "Hora extra", c.excesso.length ? c.excesso.length + " em excesso" : c.comHE.length], ["neg", "Horas negativas", c.negativos.length], ["ocorr", "Faltas e atrasos", c.ocorr.length], ["legal", "Alertas legais", c.legal.graves], ...(GESTOR ? [["end", "Endereços", S.enderecos.length || ""], ["cfg", ADMIN ? "Vínculos e alertas" : "Alertas", ""]] : [])]
+          ${[["dia", "Quem bateu e quem não bateu", ""], ["batidas", "Dia e hora das batidas", c.doDia.length], ["func", "Ponto diário por funcionário", ""], ["horas", "Horas trabalhadas", ""], ["impares", "Batidas ímpares", c.diasImpares], ["he", "Hora extra", c.excesso.length ? c.excesso.length + " em excesso" : c.comHE.length], ["neg", "Horas negativas", c.negativos.length], ["ocorr", "Faltas e atrasos", c.ocorr.length], ["legal", "Alertas legais", c.legal.graves], ...(GESTOR ? [["end", "Endereços", S.enderecos.length || ""], ["cfg", ADMIN ? "Vínculos e alertas" : "Alertas", ""]] : [])]
             .map(([k, n, q]) => `<button type="button" role="tab" aria-selected="${S.aba === k}" data-aba="${k}" class="${S.aba === k ? "on" : ""}">${n}${q !== "" ? ` <em>(${q})</em>` : ""}</button>`).join("")}
         </div>
         ${["dia", "batidas"].includes(S.aba) ? `<details class="dobra" id="grafDet" ${S.grafico ? "open" : ""}><summary>Funcionários que bateram ponto por dia <small>(toque num dia para trocar o dia)</small></summary>${grafico(c)}</details>` : ""}
-        ${({ dia: abaDia, batidas: abaBatidas, func: abaFunc, impares: abaImpares, he: abaHE, neg: abaNeg, ocorr: abaOcorr, cfg: abaCfg, end: abaEnd, legal: abaLegal }[S.aba] || abaDia)(c)}
+        ${({ dia: abaDia, batidas: abaBatidas, func: abaFunc, horas: abaHoras, impares: abaImpares, he: abaHE, neg: abaNeg, ocorr: abaOcorr, cfg: abaCfg, end: abaEnd, legal: abaLegal }[S.aba] || abaDia)(c)}
         ${!c.temTotais ? `<p class="nota">O Ahgora ainda não devolveu totais apurados para este mês; hora extra, horas negativas e faltas ficam vazias.</p>` : ""}` : ""}
       </div>
     </div>`;

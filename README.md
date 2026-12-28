@@ -191,6 +191,10 @@ Em **Alertas legais → Horário oficial das jornadas**, quem administra o ponto
 - **Abas fixas** no topo ao rolar, e **gráfico recolhível** nas abas do dia.
 - **Atualização automática** a cada 10 minutos, sem interromper quem está digitando.
 
+### Horas trabalhadas
+
+A tela calcula as horas trabalhadas pelas batidas (entrada e saída aos pares): por dia nas listas, com total por semana (segunda a domingo) no **Ponto diário por funcionário**, e de todos na aba **Horas trabalhadas** (dia, semana, mês, média por dia e o total oficial do Ahgora). Semana acima de 44h recebe um selo. Dia com marcação faltando conta só os pares completos; jornada noturna não é somada; intervalo não batido conta como trabalhado.
+
 ### Registro de acesso
 
 Cada abertura da tela de ponto fica registrada (quem e quando) e aparece em **Administração → Uso → Acessos ao Controle de ponto**, visível só para o administrador.
