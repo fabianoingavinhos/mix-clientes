@@ -223,11 +223,15 @@
     for (const m of faltam) {
       S.carregandoHist = m; render();
       const { data, error } = await sb.functions.invoke("ponto-sync", { body: { modo: "completo", mes: +m.slice(5), ano: +m.slice(0, 4) } }).then((x) => x, (e) => ({ error: e }));
-      if (error || (data && data.erro)) { erro = m.slice(5) + "/" + m.slice(0, 4) + ": " + ((data && data.erro) || (error && error.message) || "falha"); break; }
       await carregarHist();
+      // Mês antigo demora: a resposta pode estourar o tempo e a carga terminar sozinha no servidor.
+      // Se as batidas do mês já chegaram, segue para o próximo; os totais (hora extra) completam em alguns minutos.
+      const chegou = (S.hist || []).some((h) => h.mes === m && h.batidas);
+      if ((error || (data && data.erro)) && !chegou) { erro = m.slice(5) + "/" + m.slice(0, 4) + ": " + ((data && data.erro) || "o Ahgora não respondeu a tempo. Tente de novo em alguns minutos."); break; }
     }
     S.carregandoHist = false;
     if (erro) S.erro = "Não foi possível carregar " + erro;
+    else if (Mix.toast) Mix.toast("Meses carregados. A hora extra dos meses antigos pode levar alguns minutos para aparecer.");
     await carregarHist();
   }
 
@@ -378,12 +382,12 @@
     return `<details class="dobra" id="histDet" ${S.histAberto ? "open" : ""}><summary>Últimos 6 meses <small>(até ${nomeMes(S.mes)} · toque num mês para abrir)</small></summary>
       <div class="hist">
         ${painel("Batidas ímpares", "dias com marcação faltando", "impares", (v) => fmtInt(v), semBat)}
-        ${painel("Hora extra no mês", "horas lançadas como hora extra", "he_min", (v) => fmtInt(Math.round(v / 60)) + "h", semTot)}
+        ${painel("Horas extras no mês", "horas além do previsto (banco + pagas)", "pos_min", (v) => fmtInt(Math.round(v / 60)) + "h", semTot)}
         ${painel("Interjornada", "descansos menores que 11h", "inter", (v) => fmtInt(v), semBat)}
         ${painel("Intrajornada", "dias sem o intervalo mínimo", "intra", (v) => fmtInt(v), semBat)}
       </div>
       ${faltam.length ? `<p class="nota">${faltam.length === 1 ? "O mês" : "Os meses"} ${faltam.map((h) => nomeMes(h.mes)).join(", ")} ainda não ${faltam.length === 1 ? "foi carregado" : "foram carregados"} do Ahgora.${GESTOR ? ` <button class="btn ghost sm" id="btnHist" ${S.carregandoHist ? "disabled" : ""}>${S.carregandoHist ? `Carregando ${nomeMes(S.carregandoHist)}…` : "Carregar agora"}</button>` : ""}</p>` : ""}
-      ${H.some((h) => h.pos_min) ? `<p class="nota"><b>Horas positivas</b> (trabalhadas além do previsto, antes de separar banco de horas e hora extra): ${H.filter((h) => h.com_totais).map((h) => nomeMes(h.mes) + " " + fmtInt(Math.round((h.pos_min || 0) / 60)) + "h").join(" · ")}. Em mês em que as horas a mais vão para o banco, o gráfico de hora extra fica perto de zero.</p>` : ""}
+      ${H.some((h) => h.com_totais) ? `<p class="nota"><b>Horas extras</b> aqui são as horas trabalhadas além do previsto ("Horas mensais positivas" do Ahgora), vão elas para o banco de horas ou para pagamento. Lançadas como hora extra a pagar: ${H.filter((h) => h.com_totais).map((h) => nomeMes(h.mes) + " " + fmtInt(Math.round((h.he_min || 0) / 60)) + "h").join(" · ")} (é o número do cartão "Hora extra no mês").</p>` : ""}
       <p class="nota">Mesmas regras dos cartões e da aba Alertas legais, sem os filtros de departamento e funcionário. Interjornada e intrajornada contam só funcionários hoje ativos.</p>
     </details>`;
   }
