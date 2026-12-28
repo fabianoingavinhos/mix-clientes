@@ -191,6 +191,10 @@ Em **Alertas legais → Horário oficial das jornadas**, quem administra o ponto
 - **Abas fixas** no topo ao rolar, e **gráfico recolhível** nas abas do dia.
 - **Atualização automática** a cada 10 minutos, sem interromper quem está digitando.
 
+### Registro de acesso
+
+Cada abertura da tela de ponto fica registrada (quem e quando) e aparece em **Administração → Uso → Acessos ao Controle de ponto**, visível só para o administrador.
+
 ### Local da batida: em casa ou em rota
 
 Cada batida guarda a localização e o aparelho informados pelo Ahgora. Os horários abrem o Google Maps no ponto da batida, e a coluna **Origem** diz se o aparelho é um celular (usado por uma pessoa só no mês) ou um ponto compartilhado.

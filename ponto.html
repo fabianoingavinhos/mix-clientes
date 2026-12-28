@@ -88,6 +88,14 @@
   const fmtInt = (n) => Mix.fmtInt.format(n); // Mix.fmtInt é um Intl.NumberFormat, não uma função
   const ctx = await Mix.requireAuth();
   const p = ctx.profile;
+  // Registro de acesso à tela (aparece em Administração → Uso). No máximo 1 por minuto por navegador.
+  (() => {
+    let ult = 0;
+    try { ult = +sessionStorage.getItem("ponto_acesso") || 0; } catch (e) {}
+    if (Date.now() - ult < 60000) return;
+    try { sessionStorage.setItem("ponto_acesso", String(Date.now())); } catch (e) {}
+    Mix.sb.from("acessos").insert({ user_id: p.id, tipo: "ponto" }).then(() => {}, () => {});
+  })();
   const ADMIN = p.role === "admin";
   const GESTOR = ADMIN || (Array.isArray(p.permissoes) && p.permissoes.includes("ponto")); // vê todos os funcionários
   const PODE_EXPORTAR = !(Mix.perfilRestrito && Mix.perfilRestrito(p)); // mesmo critério das outras telas

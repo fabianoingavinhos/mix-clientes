@@ -1401,6 +1401,7 @@
   async function loadUso() {
     el("tab-uso").innerHTML = `<div class="card card-pad"><span class="spinner dark"></span></div>`;
     const [{ data: uso, error: e1 }, { data: rec, error: e2 }] = await Promise.all([sb.rpc("admin_uso"), sb.rpc("admin_uso_recente", { limite: 100 })]);
+    const { data: pontoAc, error: e3 } = await sb.from("acessos").select("user_id,criado_em").eq("tipo", "ponto").order("criado_em", { ascending: false }).limit(200);
     if (e1 || e2) return el("tab-uso").innerHTML = `<div class="msg err">${esc((e1 || e2).message)}</div>`;
     const dia = 86400000, agora = Date.now();
     const ultimo = (u) => u.ultimo_acesso || u.ultimo_login;
@@ -1432,6 +1433,22 @@
         <p class="muted" style="font-size:12px;margin:10px 0 0">"Acesso" = abertura do sistema (contado no máximo 1x por minuto). "Consulta" = cliente aberto na tela de mix. Último acesso considera também o login pelo Supabase. "Últ. 1h" = clientes distintos consultados na última hora; ${LIMITE_1H} ou mais dispara o alerta de volume.</p>
       </div>
 
+      <div class="card card-pad" style="margin-bottom:16px">
+        <h2>Acessos ao Controle de ponto <span class="badge gray">${(pontoAc || []).length}</span></h2>
+        ${e3 ? `<div class="msg err">${esc(e3.message)}</div>` : `
+        <div class="table-wrap" style="max-height:360px;overflow:auto"><table>
+          <thead><tr><th>Quando</th><th>Quem acessou</th><th>Perfil</th></tr></thead>
+          <tbody>${(pontoAc || []).map((r) => { const u = uso.find((x) => x.id === r.user_id) || {}; return `
+            <tr>
+              <td style="white-space:nowrap">${fmtDT(r.criado_em)}<div class="small muted">${tempoAtras(r.criado_em)}</div></td>
+              <td><b>${esc(u.nome || "Usuário excluído")}</b><div class="small muted">${esc(u.login || "")}</div></td>
+              <td>${esc(ROLE_LABEL[u.role] || u.role || "—")}</td>
+            </tr>`; }).join("") || `<tr><td colspan="3" class="empty">Ninguém abriu a tela de ponto desde que o registro foi ligado.</td></tr>`}
+          </tbody>
+        </table></div>
+        <p class="muted" style="font-size:12px;margin:10px 0 0">Cada abertura da tela de Controle de ponto / Meu ponto (no máximo 1 registro por minuto por pessoa). Mostra os 200 mais recentes.</p>`}
+      </div>
+
       <div class="card card-pad">
         <h2>Últimas consultas</h2>
         <div class="table-wrap"><table>
@@ -1440,7 +1457,7 @@
             <tr>
               <td style="white-space:nowrap">${fmtDT(r.criado_em)}<div class="small muted">${tempoAtras(r.criado_em)}</div></td>
               <td><b>${esc(r.nome)}</b><div class="small muted">${esc(r.login)} · ${esc(ROLE_LABEL[r.role] || r.role)}</div></td>
-              <td>${r.tipo === "consulta" ? `<span class="badge brand">consulta</span>` : r.tipo === "roteiro" ? `<span class="badge warn">roteiro</span>` : r.tipo === "clientes" ? `<span class="badge warn">clientes</span>` : `<span class="badge gray">acesso</span>`}</td>
+              <td>${r.tipo === "consulta" ? `<span class="badge brand">consulta</span>` : r.tipo === "roteiro" ? `<span class="badge warn">roteiro</span>` : r.tipo === "clientes" ? `<span class="badge warn">clientes</span>` : r.tipo === "ponto" ? `<span class="badge warn">ponto</span>` : `<span class="badge gray">acesso</span>`}</td>
               <td>${r.codcli ? `<span class="mono">${r.codcli}</span> ${esc(r.cliente || "")}${r.fantasia ? ` <span class="muted">· ${esc(r.fantasia)}</span>` : ""}` : "—"}</td>
             </tr>`).join("") || `<tr><td colspan="4" class="empty">Nenhum registro ainda.</td></tr>`}
           </tbody>

@@ -299,7 +299,7 @@ create policy push_subs_own on public.push_subs for all to authenticated
 
 -- Registro de uso: novo tipo "app"
 alter table public.acessos drop constraint if exists acessos_tipo_check;
-alter table public.acessos add constraint acessos_tipo_check check (tipo in ('acesso','consulta','roteiro','clientes','metas','app'));
+alter table public.acessos add constraint acessos_tipo_check check (tipo in ('acesso','consulta','roteiro','clientes','metas','app','ponto')) not valid;
 
 -- Limpeza (chamada pelo agente): presença e notificações com mais de 120 dias
 create or replace function public.app_limpar_antigos()

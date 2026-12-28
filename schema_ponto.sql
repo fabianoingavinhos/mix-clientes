@@ -291,6 +291,13 @@ create policy ponto_jornadas_gestor on public.ponto_jornadas for all to authenti
   using ((select public.ponto_gestor())) with check ((select public.ponto_gestor()));
 
 -- ------------------------------------------------------------
+-- REGISTRO DE ACESSO À TELA DE PONTO (Administração → Uso)
+-- ------------------------------------------------------------
+alter table public.acessos drop constraint if exists acessos_tipo_check;
+alter table public.acessos add constraint acessos_tipo_check
+  check (tipo in ('acesso','consulta','roteiro','clientes','metas','app','ponto')) not valid;
+
+-- ------------------------------------------------------------
 -- ALERTA DE QUEM NÃO BATEU O PONTO
 --
 -- O Ahgora informa a escala e a jornada de cada dia, mas não o horário de entrada.
