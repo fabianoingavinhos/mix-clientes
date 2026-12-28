@@ -96,7 +96,7 @@
       `<a href="metas.html" class="${active === "metas" ? "active" : ""}">Metas</a>`,
       `<a href="app.html">App de campo</a>`,
       `<a href="baixar.html">Baixar app</a>`,
-      `<a href="ponto.html" class="${active === "ponto" ? "active" : ""}">${profile.role === "admin" ? "Controle de ponto" : "Meu ponto"}</a>`,
+      `<a href="ponto.html" class="${active === "ponto" ? "active" : ""}">${profile.role === "admin" || (profile.permissoes || []).includes("ponto") ? "Controle de ponto" : "Meu ponto"}</a>`,
       profile.role === "admin" ? `<a href="admin.html" class="${active === "admin" ? "active" : ""}">Administração</a>` : "",
     ].join("");
     return `

@@ -133,6 +133,7 @@ A tela **Controle de ponto** mostra as batidas do dia com data e hora, quem bate
 | Perfil | O que vê |
 |---|---|
 | **Administrador** | Todos os funcionários, a aba **Vínculos e alertas** e os botões de atualização |
+| **Usuário com a rotina "Controle de ponto"** | Todos os funcionários, endereços, alertas e atualização; não vê o vínculo de usuários. Com perfil **Financeiro** e só essa rotina marcada, o usuário entra no app e enxerga apenas esta tela |
 | **Supervisor** | O próprio ponto e o dos vendedores da sua equipe (tela **Meu ponto**) |
 | **Demais usuários** | Só o próprio ponto, dia a dia |
 

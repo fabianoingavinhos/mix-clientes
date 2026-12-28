@@ -113,6 +113,20 @@ insert into public.ponto_config (id) values (1) on conflict (id) do nothing;
 -- ------------------------------------------------------------
 -- QUEM VÊ O QUÊ
 -- ------------------------------------------------------------
+-- Gestor do ponto: o administrador e quem tem a rotina "ponto" marcada em
+-- Administração > Usuários (por exemplo, um usuário do RH com perfil Financeiro e só
+-- essa rotina: ele entra no app e enxerga apenas o Controle de ponto, com todos os funcionários).
+alter table public.profiles add column if not exists permissoes text[] not null default '{}';
+create or replace function public.ponto_gestor()
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select coalesce((
+    select p.role = 'admin' or 'ponto' = any(coalesce(p.permissoes, '{}'))
+    from public.profiles p where p.id = auth.uid()), false);
+$$;
+grant execute on function public.ponto_gestor() to authenticated;
+
 create or replace function public.ponto_matriculas_visiveis()
 returns setof text
 language sql stable security definer set search_path = public
@@ -144,45 +158,45 @@ alter table public.ponto_afastamentos enable row level security;
 alter table public.ponto_alertas      enable row level security;
 alter table public.ponto_config       enable row level security;
 
--- is_admin() vai dentro de (select ...) para ser avaliada uma vez por consulta, e não uma vez
+-- ponto_gestor() vai dentro de (select ...) para ser avaliada uma vez por consulta, e não uma vez
 -- por linha (são milhares de batidas por mês).
 -- Não há política de escrita nas tabelas de dados: quem grava é a Edge Function,
 -- com a chave service_role (que ignora o RLS).
 drop policy if exists ponto_funcionarios_admin on public.ponto_funcionarios;
 drop policy if exists ponto_funcionarios_ver on public.ponto_funcionarios;
 create policy ponto_funcionarios_ver on public.ponto_funcionarios for select to authenticated
-  using ((select public.is_admin()) or matricula in (select public.ponto_matriculas_visiveis()));
+  using ((select public.ponto_gestor()) or matricula in (select public.ponto_matriculas_visiveis()));
 drop policy if exists ponto_batidas_admin on public.ponto_batidas;
 drop policy if exists ponto_batidas_ver on public.ponto_batidas;
 create policy ponto_batidas_ver on public.ponto_batidas for select to authenticated
-  using ((select public.is_admin()) or pis in (select public.ponto_pis_visiveis()));
+  using ((select public.ponto_gestor()) or pis in (select public.ponto_pis_visiveis()));
 drop policy if exists ponto_resultados_admin on public.ponto_resultados;
 drop policy if exists ponto_resultados_ver on public.ponto_resultados;
 create policy ponto_resultados_ver on public.ponto_resultados for select to authenticated
-  using ((select public.is_admin()) or matricula in (select public.ponto_matriculas_visiveis()));
+  using ((select public.ponto_gestor()) or matricula in (select public.ponto_matriculas_visiveis()));
 drop policy if exists ponto_sync_admin on public.ponto_sync;
 drop policy if exists ponto_sync_ver on public.ponto_sync;
 create policy ponto_sync_ver on public.ponto_sync for select to authenticated using (true);
 drop policy if exists ponto_escala_admin on public.ponto_escala;
-create policy ponto_escala_admin on public.ponto_escala for select to authenticated using ((select public.is_admin()));
+create policy ponto_escala_admin on public.ponto_escala for select to authenticated using ((select public.ponto_gestor()));
 drop policy if exists ponto_afastamentos_admin on public.ponto_afastamentos;
-create policy ponto_afastamentos_admin on public.ponto_afastamentos for select to authenticated using ((select public.is_admin()));
+create policy ponto_afastamentos_admin on public.ponto_afastamentos for select to authenticated using ((select public.ponto_gestor()));
 drop policy if exists ponto_alertas_admin on public.ponto_alertas;
-create policy ponto_alertas_admin on public.ponto_alertas for select to authenticated using ((select public.is_admin()));
+create policy ponto_alertas_admin on public.ponto_alertas for select to authenticated using ((select public.ponto_gestor()));
 
 -- A configuração (com o cron_token) não é lida direto pela tela: só pelas funções abaixo.
 create or replace function public.ponto_config_ler()
 returns table (alertas_ativos boolean, tolerancia_min integer)
 language sql stable security definer set search_path = public
 as $$
-  select c.alertas_ativos, c.tolerancia_min from public.ponto_config c where c.id = 1 and public.is_admin();
+  select c.alertas_ativos, c.tolerancia_min from public.ponto_config c where c.id = 1 and public.ponto_gestor();
 $$;
 create or replace function public.ponto_config_gravar(p_alertas_ativos boolean, p_tolerancia_min integer)
 returns void
 language plpgsql security definer set search_path = public
 as $$
 begin
-  if not public.is_admin() then raise exception 'Acesso negado'; end if;
+  if not public.ponto_gestor() then raise exception 'Acesso negado'; end if;
   update public.ponto_config set alertas_ativos = p_alertas_ativos, tolerancia_min = greatest(0, least(240, p_tolerancia_min)) where id = 1;
 end $$;
 -- Vínculo usuário do app <-> matrícula do Ahgora (só o administrador).
@@ -216,7 +230,7 @@ create table if not exists public.ponto_enderecos (
 alter table public.ponto_enderecos enable row level security;
 drop policy if exists ponto_enderecos_admin on public.ponto_enderecos;
 create policy ponto_enderecos_admin on public.ponto_enderecos for all to authenticated
-  using ((select public.is_admin())) with check ((select public.is_admin()));
+  using ((select public.ponto_gestor())) with check ((select public.ponto_gestor()));
 
 -- Raio (em metros) em volta do endereço que conta como "em casa".
 alter table public.ponto_config add column if not exists raio_casa_m integer not null default 150;
@@ -231,7 +245,7 @@ returns void
 language plpgsql security definer set search_path = public
 as $$
 begin
-  if not public.is_admin() then raise exception 'Acesso negado'; end if;
+  if not public.ponto_gestor() then raise exception 'Acesso negado'; end if;
   update public.ponto_config set raio_casa_m = greatest(20, least(5000, p_raio)) where id = 1;
 end $$;
 
@@ -249,7 +263,7 @@ as $$
   join public.ponto_funcionarios f on f.pis = b.pis
   join public.ponto_enderecos e on e.matricula = f.matricula and e.lat is not null and e.lng is not null
   where b.data between p_ini and p_fim and b.lat is not null and b.lng is not null
-    and (public.is_admin() or b.pis in (select public.ponto_pis_visiveis()));
+    and (public.ponto_gestor() or b.pis in (select public.ponto_pis_visiveis()));
 $$;
 grant execute on function public.ponto_raio_ler() to authenticated;
 grant execute on function public.ponto_raio_gravar(integer) to authenticated;

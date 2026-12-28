@@ -72,6 +72,7 @@
   const ctx = await Mix.requireAuth();
   const p = ctx.profile;
   const ADMIN = p.role === "admin";
+  const GESTOR = ADMIN || (Array.isArray(p.permissoes) && p.permissoes.includes("ponto")); // vê todos os funcionários
   const PODE_EXPORTAR = !(Mix.perfilRestrito && Mix.perfilRestrito(p)); // mesmo critério das outras telas
   const root = el("root");
 
@@ -101,7 +102,7 @@
   // ---------------------------------------------------------------- estado
   const hoje = hojeRecife();
   const S = {
-    mes: hoje.slice(0, 7), dia: hoje, dep: "", q: "", aba: ADMIN ? "dia" : "func", funcSel: p.ponto_matricula || "", kpi: "", heSoExcesso: false, alvo: "",
+    mes: hoje.slice(0, 7), dia: hoje, dep: "", q: "", aba: GESTOR ? "dia" : "func", funcSel: p.ponto_matricula || "", kpi: "", heSoExcesso: false, alvo: "",
     usuarios: [], cfg: null, onde: new Map(), raio: 150, enderecos: [], filtroOnde: "", geo: null, envio: "", exportando: "", escala: new Map(), legalTipo: "", legalSoDia: false,
     minIntervalo: Math.max(15, Number(LS.get("mix.ponto.minIntervalo", "60")) || 60), curtas: LS.get("mix.ponto.curtas", "0") === "1",
     limiteHE: Math.max(0, Number(LS.get("mix.ponto.limiteHE", "20")) || 0),
@@ -119,9 +120,12 @@
         tudo("ponto_resultados", "matricula,nome,valor", (q) => q.eq("competencia", ini).order("matricula").order("nome")),
         sb.from("ponto_sync").select("*").eq("id", 1).maybeSingle()
       ]);
-      if (ADMIN) {
-        const [us, cf] = await Promise.all([sb.from("profiles").select("id,login,nome,role,ponto_matricula").order("nome"), sb.rpc("ponto_config_ler")]);
+      if (ADMIN) { // só o administrador enxerga os usuários do app
+        const us = await sb.from("profiles").select("id,login,nome,role,ponto_matricula").order("nome");
         if (!us.error) S.usuarios = us.data || [];
+      }
+      if (GESTOR) {
+        const cf = await sb.rpc("ponto_config_ler");
         if (!cf.error) S.cfg = (cf.data || [])[0] || null;
         const es = await tudo("ponto_escala", "matricula,data,escala,jornada", (q) => q.gte("data", ini).lte("data", fim).order("matricula").order("data")).catch(() => null);
         S.escala = new Map(); if (es) for (const e of es) if (e.escala) S.escala.set(e.matricula + "|" + e.data, e.escala + "||" + (e.jornada || ""));
@@ -374,10 +378,11 @@
         <button class="btn sm" id="cSalvar">Salvar</button>
       </div>
       <p class="nota">O aviso sai para o próprio funcionário, para o supervisor dele e para os administradores, na aba Avisos do app. O horário de entrada de cada jornada é calculado pela primeira batida dos últimos 45 dias, porque o Ahgora informa a escala mas não o horário. Folgas, afastamentos lançados no Ahgora (atestado, dispensa de marcação) e quem não bate ponto há mais de 5 dias não geram aviso; o turno noturno fica fora do alerta.</p>
+      ${!ADMIN ? `<p class="nota">O vínculo dos usuários do app com o cadastro do ponto é feito pelo administrador.</p>` : `
       <h2 class="sec">Vínculo dos usuários do app com o cadastro do ponto <small>(${S.usuarios.filter((u) => u.ponto_matricula).length} de ${S.usuarios.length} vinculados)</small></h2>
       ${sugestoes.length ? `<div class="msg info">${sugestoes.length} usuário(s) têm o mesmo nome de um funcionário do Ahgora. <button class="btn sm" id="cAuto">Vincular esses ${sugestoes.length}</button></div>` : ""}
       ${tabela([["Usuário"], ["Perfil"], ["Cadastro no Ahgora"]], l, "Nenhum usuário.")}
-      <p class="nota">Cada usuário vê o próprio ponto; o supervisor vê também o dos vendedores da sua equipe que estiverem vinculados.</p>`;
+      <p class="nota">Cada usuário vê o próprio ponto; o supervisor vê também o dos vendedores da sua equipe que estiverem vinculados. Quem tem a rotina "Controle de ponto" marcada em Administração → Usuários vê todos os funcionários.</p>`}`;
   }
   async function vincular(pares) {
     for (const [id, matricula] of pares) {
@@ -471,7 +476,7 @@
         <label>Intervalo mínimo em jornada acima de 6h (min)<input type="number" id="lMin" min="15" max="120" step="5" value="${S.minIntervalo}"></label>
         <label>Jornadas de 4h a 6h<select id="lCurtas"><option value="0"${S.curtas ? "" : " selected"}>Não avisar (15 min sem registro)</option><option value="1"${S.curtas ? " selected" : ""}>Avisar se faltar o intervalo de 15 min</option></select></label>
       </div>
-      ${!L.temEscala ? `<div class="msg info">${ADMIN ? "A escala do mês ainda não foi carregada, então" : "Para o seu perfil"} aparecem só os alertas de interjornada e intrajornada. Tolerância e hora extra do dia dependem da escala.</div>` : ""}
+      ${!L.temEscala ? `<div class="msg info">${GESTOR ? "A escala deste mês ainda não foi carregada, então" : "Para o seu perfil"} aparecem só os alertas de interjornada e intrajornada. Tolerância e hora extra do dia dependem da escala.</div>` : ""}
       ${tabela([["Dia"], ["Dia da semana"], ["Funcionário"], ["Departamento"], ["Alerta"], ["Detalhe"]], l, "Nenhum alerta com esse filtro.")}
       <p class="nota"><b>Tolerância (CLT, art. 58, § 1º):</b> variações de até 5 minutos por marcação, limitadas a 10 minutos no dia, não contam como atraso nem como hora extra; o alerta aparece quando a entrada ou a saída passam disso. <b>Interjornada (art. 66):</b> menos de 11 horas entre a última batida de um dia e a primeira do seguinte. <b>Intrajornada (art. 71):</b> jornada acima de 6 horas com intervalo menor que o mínimo; a tela só avisa quando faltam mais de 5 minutos para o mínimo. <b>Mais de 2 h extras (art. 59):</b> mais de 2 horas além da jornada no mesmo dia.</p>
       <p class="nota">O Ahgora não informa o horário de cada jornada pelo webservice. A tolerância e a hora extra do dia usam o <b>horário habitual</b>: a mediana das batidas da própria pessoa naquela jornada neste mês (ou da escala, quando ela tem menos de 5 dias). Dias com número ímpar de batidas, o dia de hoje e o turno noturno (batida antes das 4h) não são avaliados. Use como triagem; a apuração oficial é a do Ahgora.</p>`;
@@ -714,7 +719,7 @@
     const deps = [...new Set(S.func.filter((f) => f.ativo).map((f) => f.departamento || ""))].filter(Boolean).sort((a, b) => a.localeCompare(b, "pt"));
     const semDados = !S.carregando && !S.erro && !S.func.length;
     const c = S.carregando || semDados || (S.erro && !S.func.length) ? null : calcular();
-    const simples = !ADMIN && S.func.filter((f) => f.ativo).length <= 1; // só o próprio ponto
+    const simples = !GESTOR && S.func.filter((f) => f.ativo).length <= 1; // só o próprio ponto
     if (c) c.legal = legais(c);
     const quando = (t) => new Date(t).toLocaleString("pt-BR", { timeZone: "America/Recife", dateStyle: "short", timeStyle: "short" });
     const sync = S.sync && S.sync.ultimo_sync ? `Batidas atualizadas em ${quando(S.sync.ultimo_sync)}${S.sync.ultimo_completo ? " · totais do mês em " + quando(S.sync.ultimo_completo) : ""}${S.sync.status === "erro" ? " (a última tentativa falhou)" : ""}` : "Ainda não atualizado";
@@ -727,10 +732,10 @@
       <div class="card card-pad">
         <div class="client-head">
           <div>
-            <h1>${ADMIN ? "Controle de ponto" : simples ? "Meu ponto" : "Ponto da equipe"}</h1>
+            <h1>${GESTOR ? "Controle de ponto" : simples ? "Meu ponto" : "Ponto da equipe"}</h1>
             <p class="sub" style="margin:0">TOTVS RH Ponto (Ahgora) · <span class="muted">${esc(sync)}</span></p>
           </div>
-          <div class="row">${PODE_EXPORTAR && c ? `<div class="exp"><button class="btn ghost sm" id="btnXlsx" ${S.exportando ? "disabled" : ""}>⬇ Excel</button><button class="btn ghost sm" id="btnPdf" ${S.exportando ? "disabled" : ""}>⬇ PDF</button></div>` : ""}${ADMIN ? `<button class="btn sm" id="btnSync" ${S.sincronizando ? "disabled" : ""} title="${mesAtual ? "Busca as batidas de hoje (poucos segundos)" : "Busca o mês escolhido inteiro"}">${S.sincronizando ? (S.sincronizando === "completo" ? "Atualizando o mês… (até 1 min)" : "Atualizando…") : "↻ Atualizar agora"}</button>
+          <div class="row">${PODE_EXPORTAR && c ? `<div class="exp"><button class="btn ghost sm" id="btnXlsx" ${S.exportando ? "disabled" : ""}>⬇ Excel</button><button class="btn ghost sm" id="btnPdf" ${S.exportando ? "disabled" : ""}>⬇ PDF</button></div>` : ""}${GESTOR ? `<button class="btn sm" id="btnSync" ${S.sincronizando ? "disabled" : ""} title="${mesAtual ? "Busca as batidas de hoje (poucos segundos)" : "Busca o mês escolhido inteiro"}">${S.sincronizando ? (S.sincronizando === "completo" ? "Atualizando o mês… (até 1 min)" : "Atualizando…") : "↻ Atualizar agora"}</button>
             ${mesAtual ? `<button class="btn ghost sm" id="btnSync2" ${S.sincronizando ? "disabled" : ""} title="Refaz o mês inteiro, os totais e os afastamentos. Leva cerca de 1 minuto e já roda sozinha a cada hora.">Atualizar o mês inteiro</button>` : ""}` : ""}</div>
         </div>
         <div class="pt-toolbar">
@@ -742,9 +747,10 @@
         </div>
         ${S.erro ? `<div class="msg err">${esc(S.erro)}</div>` : ""}
         ${S.carregando ? `<div class="msg info">Carregando o ponto…</div>` : ""}
-        ${semDados ? (ADMIN ? `<div class="msg info">Ainda não há dados de ponto. Clique em <b>Atualizar o mês inteiro</b> para buscar no Ahgora.</div>`
+        ${semDados ? (GESTOR ? `<div class="msg info">Ainda não há dados de ponto. Clique em <b>Atualizar o mês inteiro</b> para buscar no Ahgora.</div>`
           : `<div class="msg info">Seu usuário ainda não está ligado ao seu cadastro no ponto. Peça ao administrador para fazer o vínculo em <b>Controle de ponto → Vínculos e alertas</b>.</div>`) : ""}
-        ${ADMIN && S.sync && S.sync.status === "parcial" && S.sync.mensagem ? `<div class="msg warn">${esc(S.sync.mensagem)}</div>` : ""}
+        ${c && !c.bat.length && !S.dep && !S.q.trim() ? `<div class="msg warn">${GESTOR ? `Não há batidas carregadas de ${esc(S.mes.slice(5))}/${esc(S.mes.slice(0, 4))}. <button class="btn sm" id="btnMes" ${S.sincronizando ? "disabled" : ""}>${S.sincronizando ? "Carregando… (até 1 min)" : "Carregar este mês do Ahgora"}</button>` : `Não há batidas de ${esc(S.mes.slice(5))}/${esc(S.mes.slice(0, 4))} para mostrar.`}</div>` : ""}
+        ${GESTOR && S.sync && S.sync.status === "parcial" && S.sync.mensagem ? `<div class="msg warn">${esc(S.sync.mensagem)}</div>` : ""}
         ${c && simples ? abaFunc(c) : ""}
         ${c && !simples ? `
         <div class="kpis">
@@ -763,7 +769,7 @@
         <h2 class="sec">Funcionários que bateram ponto por dia <small>(toque num dia para ver o detalhe)</small></h2>
         ${grafico(c)}
         <div class="abas" role="tablist">
-          ${[["dia", "Quem bateu e quem não bateu", ""], ["batidas", "Dia e hora das batidas", c.doDia.length], ["func", "Ponto diário por funcionário", ""], ["impares", "Batidas ímpares", c.diasImpares], ["he", "Hora extra", c.excesso.length ? c.excesso.length + " em excesso" : c.comHE.length], ["neg", "Horas negativas", c.negativos.length], ["ocorr", "Faltas e atrasos", c.ocorr.length], ["legal", "Alertas legais", c.legal.graves], ...(ADMIN ? [["end", "Endereços", S.enderecos.length || ""], ["cfg", "Vínculos e alertas", ""]] : [])]
+          ${[["dia", "Quem bateu e quem não bateu", ""], ["batidas", "Dia e hora das batidas", c.doDia.length], ["func", "Ponto diário por funcionário", ""], ["impares", "Batidas ímpares", c.diasImpares], ["he", "Hora extra", c.excesso.length ? c.excesso.length + " em excesso" : c.comHE.length], ["neg", "Horas negativas", c.negativos.length], ["ocorr", "Faltas e atrasos", c.ocorr.length], ["legal", "Alertas legais", c.legal.graves], ...(GESTOR ? [["end", "Endereços", S.enderecos.length || ""], ["cfg", ADMIN ? "Vínculos e alertas" : "Alertas", ""]] : [])]
             .map(([k, n, q]) => `<button type="button" role="tab" aria-selected="${S.aba === k}" data-aba="${k}" class="${S.aba === k ? "on" : ""}">${n}${q !== "" ? ` <em>(${q})</em>` : ""}</button>`).join("")}
         </div>
         ${({ dia: abaDia, batidas: abaBatidas, func: abaFunc, impares: abaImpares, he: abaHE, neg: abaNeg, ocorr: abaOcorr, cfg: abaCfg, end: abaEnd, legal: abaLegal }[S.aba] || abaDia)(c)}
@@ -775,6 +781,7 @@
     const on = (id, ev, fn) => { const x = el(id); if (x) x[ev] = fn; };
     on("btnSync", "onclick", () => sincronizar(mesAtual ? "rapido" : "completo"));
     on("btnSync2", "onclick", () => sincronizar("completo"));
+    on("btnMes", "onclick", () => sincronizar("completo"));
     on("fFunc", "onchange", (e) => { S.funcSel = e.target.value; render(); });
     root.querySelectorAll("[data-legal]").forEach((b) => b.onclick = () => { S.legalTipo = b.dataset.legal; render(); });
     on("lSoDia", "onclick", () => { S.legalSoDia = !S.legalSoDia; render(); });

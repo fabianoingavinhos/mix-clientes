@@ -55,9 +55,9 @@
   // Perfil Financeiro (cobrança): não tem carteira; vê só as rotinas marcadas em Administração > Usuários.
   const FIN = P.role === "financeiro";
   const PERM = (r) => P.role === "admin" || (Array.isArray(P.permissoes) && P.permissoes.includes(r));
-  const FIN_INI = PERM("canhotos") ? "canhotos" : PERM("cobranca") ? "cobranca" : PERM("monitor_entregas") ? "motoristas" : "canhotos";
+  const FIN_INI = PERM("canhotos") ? "canhotos" : PERM("cobranca") ? "cobranca" : PERM("monitor_entregas") ? "motoristas" : PERM("ponto") ? "pg/ponto.html" : "canhotos";
   const COB = !FIN || PERM("cobranca");   // tela Cobrança: todos os perfis de venda (cada um na sua carteira) e o Financeiro com a rotina marcada
-  const rotaOk = (r) => { r = r || (FIN ? FIN_INI : "inicio"); return FIN && !["canhotos", "motoristas", "cobranca", "mais", "avisos"].includes(r) ? FIN_INI : r; };
+  const rotaOk = (r) => { r = r || (FIN ? FIN_INI : "inicio"); return FIN && !(["canhotos", "motoristas", "cobranca", "mais", "avisos"].includes(r) || (PERM("ponto") && r.startsWith("pg/ponto.html"))) ? FIN_INI : r; };
 
   // ------------------------------------------------------------------ estado
   const S = {
@@ -270,7 +270,7 @@
     ["roteiro.html?tipo=vendedor", "🧭", "Roteiro vendedor", "Visitas planejadas por vendedor"],
     ["roteiro.html", "🗂️", "Roteiro promotor", "Lojas e frequência do promotor"],
     ["metas.html", "📈", "Metas", "Meta do mês por cliente e por vendedor"],
-    ["ponto.html", "⏱️", P.role === "admin" ? "Controle de ponto" : "Meu ponto", P.role === "admin" ? "Batidas do dia, quem não bateu, hora extra e horas negativas" : "Suas batidas de ponto, dia a dia"]
+    ["ponto.html", "⏱️", PERM("ponto") ? "Controle de ponto" : "Meu ponto", PERM("ponto") ? "Batidas do dia, quem não bateu, hora extra e horas negativas" : "Suas batidas de ponto, dia a dia"]
   ];
   const nomePagina = (pg) => (PAGINAS.find((x) => x[0] === pg) || (pg.startsWith("admin.html") ? [0, "⚙️", "Administração"] : pg.startsWith("ponto.html") ? [0, "⏱️", "Controle de ponto"] : [0, "📄", pg]))[2];
   const ROTAS_CAMPO = [
@@ -284,10 +284,11 @@
     const canhotos = (PERM("canhotos") ? link("#canhotos", "📄", "Canhotos de entrega", on("canhotos")) : "")
       + (PERM("monitor_entregas") ? link("#motoristas", "🚛", "Monitor de entregas", on("motoristas")) : "")
       + (COB ? link("#cobranca", "💳", "Cobrança e inadimplência", on("cobranca")) : "");
+    const pontoFin = PERM("ponto") ? link("#pg/ponto.html", "⏱️", "Controle de ponto", S.rota.startsWith("pg/ponto.html") ? "on" : "") : "";
     if (FIN) return `<aside class="side">
       <div class="side-top"><div class="mark">M</div><div><b>${esc(Mix.cfg.EMPRESA || "Mix Clientes")}</b><small>Financeiro</small></div></div>
       <div class="grp">Financeiro</div>
-      ${canhotos || `<div class="muted" style="font-size:13px;padding:8px 10px">Nenhuma rotina liberada para o seu usuário.</div>`}
+      ${(canhotos + pontoFin) || `<div class="muted" style="font-size:13px;padding:8px 10px">Nenhuma rotina liberada para o seu usuário.</div>`}
       <div class="side-fim">
         <a href="#" id="sSenha"><span class="i">🔑</span><span>Trocar senha</span></a>
         <a href="#" id="sSair"><span class="i">↩</span><span>Sair</span></a>
@@ -332,7 +333,7 @@
         ${faixaDados()}
       </header>
       <main class="ap-main" id="tela"></main>
-      <nav class="navb">${(FIN ? [...(PERM("canhotos") ? [["canhotos", "📄", "Canhotos"]] : []), ...(PERM("monitor_entregas") ? [["motoristas", "🚛", "Entregas"]] : []), ...(PERM("cobranca") ? [["cobranca", "💳", "Cobrança"]] : []), ["mais", "☰", "Mais"]] : ROTAS).map(([id, i, n]) => `<a href="#${id}" data-r="${id}" class="${S.rota === id || (id === "mais" && (["desempenho", "comparativo", "fila", "oportunidades", "equipe", "avisos", ...(FIN ? [] : ["canhotos", "motoristas", "cobranca"])].includes(S.rota) || PG)) ? "on" : ""}"><span class="i">${i}</span>${n}${id === "entregas" && contEntregasProblema() ? `<span class="n">${contEntregasProblema()}</span>` : ""}</a>`).join("")}</nav>`;
+      <nav class="navb">${(FIN ? [...(PERM("canhotos") ? [["canhotos", "📄", "Canhotos"]] : []), ...(PERM("monitor_entregas") ? [["motoristas", "🚛", "Entregas"]] : []), ...(PERM("cobranca") ? [["cobranca", "💳", "Cobrança"]] : []), ...(PERM("ponto") ? [["pg/ponto.html", "⏱️", "Ponto"]] : []), ["mais", "☰", "Mais"]] : ROTAS).map(([id, i, n]) => `<a href="#${id}" data-r="${id}" class="${S.rota === id || (id.startsWith("pg/") && S.rota.startsWith(id)) || (id === "mais" && !(FIN && S.rota.startsWith("pg/ponto.html")) && (["desempenho", "comparativo", "fila", "oportunidades", "equipe", "avisos", ...(FIN ? [] : ["canhotos", "motoristas", "cobranca"])].includes(S.rota) || PG)) ? "on" : ""}"><span class="i">${i}</span>${n}${id === "entregas" && contEntregasProblema() ? `<span class="n">${contEntregasProblema()}</span>` : ""}</a>`).join("")}</nav>`;
     el("btAvisos").onclick = () => ir("avisos");
     el("sSair").onclick = (e) => { e.preventDefault(); try { localStorage.removeItem("mc2.perfil"); } catch (_) {} D.apagarTudo().then(() => Mix.logout(), () => Mix.logout()); };
     el("sSenha").onclick = (e) => { e.preventDefault(); Mix.trocarSenha(); };
@@ -549,6 +550,7 @@
         ${PERM("canhotos") ? `<div class="it" data-go="canhotos"><div class="st">📄</div><div class="bd"><div class="t">Canhotos de entrega</div><div class="d">Foto do canhoto pelo número da nota fiscal</div></div><div class="rt">›</div></div>` : ""}
         ${PERM("monitor_entregas") ? `<div class="it" data-go="motoristas"><div class="st">🚛</div><div class="bd"><div class="t">Monitor de entregas</div><div class="d">Desempenho dos motoristas: entregas por dia e por mês, ritmo e canhotos</div></div><div class="rt">›</div></div>` : ""}
         ${PERM("cobranca") ? `<div class="it" data-go="cobranca"><div class="st">💳</div><div class="bd"><div class="t">Cobrança e inadimplência</div><div class="d">Títulos vencidos e a vencer, régua de atraso e alertas</div></div><div class="rt">›</div></div>` : ""}
+        ${PERM("ponto") ? `<a class="it" href="#pg/ponto.html"><div class="st">⏱️</div><div class="bd"><div class="t">Controle de ponto</div><div class="d">Batidas do dia, quem não bateu, hora extra e alertas legais</div></div><div class="rt">›</div></a>` : ""}
         <div class="it" id="mSenha"><div class="st">🔑</div><div class="bd"><div class="t">Trocar minha senha</div></div></div>
         <div class="it" id="mSair"><div class="st">↩</div><div class="bd"><div class="t">Sair</div></div></div>
       </div>`;
