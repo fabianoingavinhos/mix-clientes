@@ -125,3 +125,17 @@ Um **agente** instalado num computador da empresa que acessa o Oracle do Winthor
 4. Em **Administração → Integração Winthor**, preencha servidor, porta, service name, usuário e senha do Oracle. Clique em **Testar conexão**, ajuste os supervisores e horários de cada rotina e use **Sincronizar agora**.
 
 A senha do Oracle é criptografada no navegador com a chave pública do agente, e só o agente consegue abri-la. O upload manual de planilhas continua funcionando como alternativa.
+
+## Controle de ponto (TOTVS RH Ponto / Ahgora)
+
+A tela **Controle de ponto** (menu **Gestão**, só para o administrador) mostra as batidas do dia com data e hora, quem bateu e quem não bateu, indicadores do mês, funcionários por dia, hora extra (com alerta de excesso), horas negativas e faltas/atrasos.
+
+Os dados vêm do webservice SOAP do Ahgora. A chave SOAP fica guardada como **segredo** da Edge Function no Supabase; ela não aparece no site nem neste repositório.
+
+1. Execute `schema_ponto.sql` no SQL Editor do Supabase (uma vez).
+2. Em **Edge Functions**, crie a função `ponto-sync` com o conteúdo de `supabase/functions/ponto-sync/index.ts` (pelo painel, ou `supabase functions deploy ponto-sync`).
+3. Em **Edge Functions → Secrets**, cadastre `AHGORA_SOAP_KEY` com a chave SOAP do Pontoweb (Configurações → Web Service).
+4. Abra **Controle de ponto** e clique em **Atualizar agora**. A atualização busca o mês escolhido na tela.
+5. Opcional: para atualizar sozinho a cada 15 minutos, cadastre também o segredo `PONTO_CRON_SECRET` e use o agendamento comentado no fim do `schema_ponto.sql`.
+
+Se a chave SOAP for trocada no Pontoweb, basta atualizar o segredo `AHGORA_SOAP_KEY`.

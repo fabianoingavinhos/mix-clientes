@@ -13,7 +13,7 @@
   const PAGINA = (location.pathname.split("/").pop() || "index.html").toLowerCase();
   let EMBED = false;
   try { EMBED = window.top !== window || QS.has("embed"); } catch (_) { EMBED = true; }
-  const TELAS_NO_APP = ["index.html", "roteiro.html", "clientes.html", "metas.html", "admin.html"];
+  const TELAS_NO_APP = ["index.html", "roteiro.html", "clientes.html", "metas.html", "admin.html", "ponto.html"];
   if (!EMBED && !QS.has("solo") && TELAS_NO_APP.includes(PAGINA)) {
     location.replace("app.html#pg/" + PAGINA + location.search);
   }
@@ -96,6 +96,7 @@
       `<a href="metas.html" class="${active === "metas" ? "active" : ""}">Metas</a>`,
       `<a href="app.html">App de campo</a>`,
       `<a href="baixar.html">Baixar app</a>`,
+      profile.role === "admin" ? `<a href="ponto.html" class="${active === "ponto" ? "active" : ""}">Controle de ponto</a>` : "",
       profile.role === "admin" ? `<a href="admin.html" class="${active === "admin" ? "active" : ""}">Administração</a>` : "",
     ].join("");
     return `
