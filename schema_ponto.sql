@@ -37,6 +37,10 @@ create table if not exists public.ponto_batidas (
   primary key (pis, data, hora)
 );
 create index if not exists ponto_batidas_data_idx on public.ponto_batidas (data);
+-- Onde e em que aparelho a batida foi feita (o Ahgora manda a localização e o código do aparelho).
+alter table public.ponto_batidas add column if not exists lat  double precision;
+alter table public.ponto_batidas add column if not exists lng  double precision;
+alter table public.ponto_batidas add column if not exists nrep text;
 
 -- Totais apurados pelo Ahgora por funcionário e competência (1º dia do mês).
 -- "valor" fica como o Ahgora devolve: horas em "HH:MM" (pode ser negativo) ou dias.

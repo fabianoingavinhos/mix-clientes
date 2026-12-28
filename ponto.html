@@ -24,6 +24,8 @@
   .kpi[data-kpi]:active { transform:scale(.98); }
   .kpi[data-kpi]:focus-visible { outline:2px solid var(--brand); outline-offset:2px; }
   .kpi[data-kpi].sel { border-color:var(--brand); background:var(--brand-soft); }
+  a.hora-mapa { color:inherit; text-decoration:none; border-bottom:1px dotted var(--brand-2); }
+  a.hora-mapa:hover { color:var(--brand); }
   a.func { color:inherit; text-decoration:none; border-bottom:1px dotted var(--muted); cursor:pointer; }
   a.func:hover { color:var(--brand); border-bottom-color:var(--brand); }
   .alvo { scroll-margin-top:12px; }
@@ -107,7 +109,7 @@
       const ini = S.mes + "-01", fim = S.mes + "-" + p2(new Date(ano, mes, 0).getDate());
       const [func, bat, res, sync] = await Promise.all([
         tudo("ponto_funcionarios", "pis,matricula,nome,departamento,cargo,demissao,ativo", (q) => q.order("nome").order("pis")),
-        tudo("ponto_batidas", "pis,data,hora", (q) => q.gte("data", ini).lte("data", fim).order("data").order("hora").order("pis")),
+        tudo("ponto_batidas", "pis,data,hora,lat,lng,nrep", (q) => q.gte("data", ini).lte("data", fim).order("data").order("hora").order("pis")),
         tudo("ponto_resultados", "matricula,nome,valor", (q) => q.eq("competencia", ini).order("matricula").order("nome")),
         sb.from("ponto_sync").select("*").eq("id", 1).maybeSingle()
       ]);
@@ -116,7 +118,7 @@
         if (!us.error) S.usuarios = us.data || [];
         if (!cf.error) S.cfg = (cf.data || [])[0] || null;
       }
-      S.func = func; S.bat = bat.map((b) => ({ pis: b.pis, data: b.data, hora: String(b.hora).slice(0, 5) }));
+      S.func = func; S.bat = bat.map((b) => ({ pis: b.pis, data: b.data, hora: String(b.hora).slice(0, 5), lat: b.lat, lng: b.lng, nrep: b.nrep }));
       S.res = new Map();
       for (const r of res) { if (!S.res.has(r.matricula)) S.res.set(r.matricula, {}); S.res.get(r.matricula)[r.nome] = r.valor; }
       S.sync = sync.data || null;
@@ -164,9 +166,11 @@
     const quem = (pis) => porPis.get(pis) || { pis, nome: "PIS " + pis + " (não cadastrado)", departamento: "", cargo: "", ativo: false, semCadastro: true };
     const bat = S.bat.filter((b) => { const f = quem(b.pis); return f.semCadastro ? !S.dep && !q : noFiltro(f); });
 
-    // por dia e por pessoa/dia
-    const porDia = new Map(), pessoaDia = new Map();
+    // por dia e por pessoa/dia; local de cada batida; quantas pessoas usam cada aparelho
+    const porDia = new Map(), pessoaDia = new Map(), localDe = new Map(), usoAparelho = new Map();
+    for (const b of S.bat) if (b.nrep) { if (!usoAparelho.has(b.nrep)) usoAparelho.set(b.nrep, new Set()); usoAparelho.get(b.nrep).add(b.pis); }
     for (const b of bat) {
+      if (b.lat != null && b.lng != null) localDe.set(b.pis + "|" + b.data + "|" + b.hora, [b.lat, b.lng]);
       if (!porDia.has(b.data)) porDia.set(b.data, { batidas: 0, pessoas: new Set() });
       const d = porDia.get(b.data); d.batidas++; d.pessoas.add(b.pis);
       const k = b.pis + "|" + b.data;
@@ -210,7 +214,7 @@
     return { ativos, bat, porDia, diasImpares, impares, doDia, bateram, ativosQueBateram, naoBateram, linhas, porMat, nomesHE: [...nomesHE].sort(),
       comHE, excesso, negativos, saldoNeg, ocorr, quem,
       heTotal: comHE.reduce((s, l) => s + l.heTotal, 0), saldoNegTotal: saldoNeg.reduce((s, l) => s + l.saldo, 0),
-      temTotais: S.res.size > 0, pessoaDia };
+      temTotais: S.res.size > 0, pessoaDia, localDe, usoAparelho };
   }
 
   // ---------------------------------------------------------------- telas
@@ -218,6 +222,10 @@
     <tbody>${linhas.length ? linhas.join("") : `<tr><td colspan="${cab.length}" class="vazio-t">${esc(vazio)}</td></tr>`}</tbody></table></div>`;
   const tdNeg = (min) => `<td class="num horas${min != null && min < 0 ? " neg" : ""}">${fmtH(min)}</td>`;
 
+  // Link para conferir o local da batida no Google Maps.
+  const urlMapa = (ll) => "https://www.google.com/maps?q=" + encodeURIComponent(ll[0] + "," + ll[1]);
+  const horas = (c, pis, d, hs) => hs.map((h) => { const ll = c.localDe.get(pis + "|" + d + "|" + h); return ll ? `<a class="hora-mapa" href="${urlMapa(ll)}" target="_blank" rel="noopener" title="Ver no mapa onde a batida das ${esc(h)} foi feita">${esc(h)}</a>` : esc(h); }).join(" · ");
+  const origem = (c, b) => { if (!b.nrep) return "—"; const n = (c.usoAparelho.get(b.nrep) || new Set()).size; return n > 1 ? `<span class="badge brand" title="Aparelho usado por ${n} pessoas neste mês">ponto compartilhado</span>` : `<span class="badge gray" title="Aparelho usado só por esta pessoa neste mês">celular</span>`; };
   const nomeF = (f) => f && f.ativo && f.matricula ? `<a class="func" href="#" data-func="${esc(f.matricula)}" title="Ver o ponto diário de ${esc(f.nome)}">${esc(f.nome)}</a>` : esc(f ? f.nome : "");
 
   function grafico(c) {
@@ -235,18 +243,22 @@
   function abaDia(c) {
     const selos = (pis) => { const l = c.porMat.get(pis); if (!l) return ""; return (l.ferias ? ` <span class="badge gray">férias no mês</span>` : "") + (l.atestado ? ` <span class="badge gray">atestado no mês</span>` : ""); };
     const bateu = c.bateram.map((x) => `<tr><td data-l="Funcionário">${nomeF(x.f)}${x.f.ativo || x.f.semCadastro ? "" : ` <span class="badge gray">demitido</span>`}</td><td data-l="Departamento">${esc(x.f.departamento || "—")}</td>
-      <td data-l="Batidas" class="horas">${x.horas.map(esc).join(" · ")}</td>
+      <td data-l="Batidas" class="horas">${horas(c, x.f.pis, S.dia, x.horas)}</td>
       <td data-l="Situação">${x.horas.length % 2 ? `<span class="badge warn">${S.dia === hoje ? "em jornada" : "ímpar"}</span>` : `<span class="badge ok">par</span>`}</td></tr>`);
     const nao = c.naoBateram.map((f) => `<tr><td data-l="Funcionário">${nomeF(f)}${selos(f.pis)}</td><td data-l="Departamento">${esc(f.departamento || "—")}</td><td data-l="Cargo">${esc(f.cargo || "—")}</td></tr>`);
     return `<div class="duas">
       <div><h2 class="sec alvo" id="secBateu">Quem bateu <small>(${c.bateram.length})</small></h2>${tabela([["Funcionário"], ["Departamento"], ["Batidas"], ["Situação"]], bateu, "Nenhuma batida neste dia.")}</div>
       <div><h2 class="sec alvo" id="secNao">Quem não bateu <small>(${c.naoBateram.length})</small></h2>${tabela([["Funcionário"], ["Departamento"], ["Cargo"]], nao, "Todos os funcionários ativos bateram ponto.")}
-        <p class="nota">Sem batida não quer dizer falta: folgas, escalas e afastamentos não entram nesta lista. Os selos indicam férias ou atestado lançados em algum dia do mês.</p></div>
+        <p class="nota">Toque num horário para ver no mapa onde a batida foi feita. Sem batida não quer dizer falta: folgas, escalas e afastamentos não entram nesta lista. Os selos indicam férias ou atestado lançados em algum dia do mês.</p></div>
     </div>`;
   }
   function abaBatidas(c) {
-    const l = c.doDia.map((b) => { const f = c.quem(b.pis); return `<tr><td data-l="Dia">${dataBR(b.data)}</td><td data-l="Hora" class="horas"><b>${esc(b.hora)}</b></td><td data-l="Funcionário">${nomeF(f)}</td><td data-l="Departamento">${esc(f.departamento || "—")}</td></tr>`; });
-    return `<h2 class="sec alvo" id="secBatidas">Dia e hora de cada batida <small>(${c.doDia.length} em ${dataBR(S.dia)})</small></h2>${tabela([["Dia"], ["Hora"], ["Funcionário"], ["Departamento"]], l, "Nenhuma batida neste dia.")}`;
+    const l = c.doDia.map((b) => { const f = c.quem(b.pis), tem = b.lat != null && b.lng != null;
+      return `<tr><td data-l="Dia">${dataBR(b.data)}</td><td data-l="Hora" class="horas"><b>${esc(b.hora)}</b></td><td data-l="Funcionário">${nomeF(f)}</td><td data-l="Departamento">${esc(f.departamento || "—")}</td>
+        <td data-l="Origem">${origem(c, b)}</td><td data-l="Local">${tem ? `<a href="${urlMapa([b.lat, b.lng])}" target="_blank" rel="noopener">📍 ver no mapa</a>` : `<span class="muted">sem localização</span>`}</td></tr>`; });
+    const comLocal = c.doDia.filter((b) => b.lat != null && b.lng != null).length;
+    return `<h2 class="sec alvo" id="secBatidas">Dia e hora de cada batida <small>(${c.doDia.length} em ${dataBR(S.dia)} · ${comLocal} com localização)</small></h2>${tabela([["Dia"], ["Hora"], ["Funcionário"], ["Departamento"], ["Origem"], ["Local"]], l, "Nenhuma batida neste dia.")}
+      <p class="nota">O link abre o Google Maps no ponto que o aparelho informou ao Ahgora na hora da batida. A origem é deduzida: aparelho usado por mais de uma pessoa no mês aparece como ponto compartilhado; usado por uma só, como celular.</p>`;
   }
   function abaHE(c) {
     const lista = S.heSoExcesso ? c.excesso : c.comHE;
@@ -261,7 +273,7 @@
   }
   function abaImpares(c) {
     const l = c.impares.map((x) => `<tr><td data-l="Dia" class="horas">${dataBR(x.d)}</td><td data-l="Dia da semana">${DIAS[diaSemana(x.d)]}</td><td data-l="Funcionário">${nomeF(x.f)}</td>
-      <td data-l="Departamento">${esc(x.f.departamento || "—")}</td><td data-l="Batidas" class="horas">${x.hs.map(esc).join(" · ")}</td><td data-l="Qtd." class="num">${x.hs.length}</td></tr>`);
+      <td data-l="Departamento">${esc(x.f.departamento || "—")}</td><td data-l="Batidas" class="horas">${horas(c, x.f.pis, x.d, x.hs)}</td><td data-l="Qtd." class="num">${x.hs.length}</td></tr>`);
     return `<h2 class="sec alvo" id="secImpares">Batidas ímpares no mês <small>(${c.impares.length} dias de funcionário, sem contar hoje)</small></h2>
       ${tabela([["Dia"], ["Dia da semana"], ["Funcionário"], ["Departamento"], ["Batidas"], ["Qtd.", "num"]], l, "Nenhum dia com número ímpar de batidas.")}
       <p class="nota">Número ímpar de batidas costuma indicar uma marcação esquecida (entrada, saída ou intervalo).</p>`;
@@ -294,7 +306,7 @@
       const sit = futuro ? "" : !hs.length ? (ds === 0 ? `<span class="badge gray">sem batida</span>` : `<span class="badge bad">sem batida</span>`)
         : hs.length % 2 ? `<span class="badge warn">${d === hoje ? "em jornada" : "ímpar"}</span>` : `<span class="badge ok">ok</span>`;
       return `<tr${d === hoje ? ` style="background:var(--brand-soft)"` : ""}><td data-l="Dia" class="horas">${dataBR(d)}</td><td data-l="Dia da semana">${DIAS[ds]}</td>
-        <td data-l="Batidas" class="horas">${hs.length ? hs.map(esc).join(" · ") : "—"}</td><td data-l="Qtd." class="num">${hs.length || ""}</td><td data-l="Situação">${sit}</td></tr>`;
+        <td data-l="Batidas" class="horas">${hs.length ? horas(c, f.pis, d, hs) : "—"}</td><td data-l="Qtd." class="num">${hs.length || ""}</td><td data-l="Situação">${sit}</td></tr>`;
     });
     const v = (re) => { for (const k in r) if (re.test(k) && !/\(dias\)/i.test(k)) return r[k]; return null; };
     return `<h2 class="sec alvo" id="secFunc">Ponto diário${lista.length > 1 ? " por funcionário" : ""}</h2>
