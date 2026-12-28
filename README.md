@@ -182,6 +182,15 @@ A aba **Alertas legais** lista, no mês, por funcionário e dia:
 
 O webservice do Ahgora não informa o horário de cada jornada. O **horário habitual** é a mediana das batidas da própria pessoa naquela jornada no mês (ou da escala, quando ela tem menos de 5 dias). Dias com número ímpar de batidas, o dia de hoje e o turno noturno não são avaliados. É uma triagem; a apuração oficial é a do Ahgora. Tolerância e hora extra do dia aparecem só para o administrador, que é quem enxerga a escala.
 
+Em **Alertas legais → Horário oficial das jornadas**, quem administra o ponto pode informar a entrada, o intervalo e a saída de cada jornada. Onde houver horário oficial, ele substitui o habitual na tolerância, na hora extra do dia e no aviso de quem não bateu o ponto.
+
+### Tela de acompanhamento
+
+- **Precisa de atenção:** no topo, o que pede ação agora: quem já deveria ter batido hoje e não bateu, interjornada curta de hoje, batidas ímpares e alertas legais do último dia.
+- **Cartões em dois grupos:** o dia escolhido e o mês. Cada cartão abre a lista correspondente.
+- **Abas fixas** no topo ao rolar, e **gráfico recolhível** nas abas do dia.
+- **Atualização automática** a cada 10 minutos, sem interromper quem está digitando.
+
 ### Local da batida: em casa ou em rota
 
 Cada batida guarda a localização e o aparelho informados pelo Ahgora. Os horários abrem o Google Maps no ponto da batida, e a coluna **Origem** diz se o aparelho é um celular (usado por uma pessoa só no mês) ou um ponto compartilhado.

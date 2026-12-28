@@ -270,6 +270,27 @@ grant execute on function public.ponto_raio_gravar(integer) to authenticated;
 grant execute on function public.ponto_onde(date, date) to authenticated;
 
 -- ------------------------------------------------------------
+-- HORÁRIO OFICIAL DAS JORNADAS (opcional)
+-- O Ahgora não informa o horário de cada jornada pelo webservice. Quem administra o
+-- ponto pode informar aqui a entrada, o intervalo e a saída de cada jornada; onde
+-- houver horário oficial, ele substitui o horário habitual nos alertas.
+-- ------------------------------------------------------------
+create table if not exists public.ponto_jornadas (
+  escala         text not null,
+  jornada        text not null,
+  entrada        time,
+  intervalo_ini  time,
+  intervalo_fim  time,
+  saida          time,
+  atualizado_em  timestamptz not null default now(),
+  primary key (escala, jornada)
+);
+alter table public.ponto_jornadas enable row level security;
+drop policy if exists ponto_jornadas_gestor on public.ponto_jornadas;
+create policy ponto_jornadas_gestor on public.ponto_jornadas for all to authenticated
+  using ((select public.ponto_gestor())) with check ((select public.ponto_gestor()));
+
+-- ------------------------------------------------------------
 -- ALERTA DE QUEM NÃO BATEU O PONTO
 --
 -- O Ahgora informa a escala e a jornada de cada dia, mas não o horário de entrada.
@@ -304,15 +325,18 @@ as $$
     group by h.escala, h.jornada
   )
   select f.pis, f.matricula, f.nome, f.departamento,
-         (time '00:00' + make_interval(secs => j.mediana_s)) as entrada_prevista,
+         (time '00:00' + make_interval(secs => x.ent_s)) as entrada_prevista,
          exists (select 1 from public.ponto_batidas b where b.pis = f.pis and b.data = p_data) as bateu
   from public.ponto_escala e
   join public.ponto_funcionarios f on f.matricula = e.matricula and f.ativo
   join jornadas j on j.escala is not distinct from e.escala and j.jornada is not distinct from e.jornada
+  left join public.ponto_jornadas pj on pj.escala = e.escala and pj.jornada = e.jornada
+  -- entrada oficial, se informada; senão, a habitual
+  cross join lateral (select coalesce(extract(epoch from pj.entrada)::integer, j.mediana_s) as ent_s) x
   where e.data = p_data and e.escala is not null
     and j.dias >= 5 and j.com_batida >= 0.6 * j.dias
-    and j.mediana_s >= 4 * 3600
-    and j.mediana_s + p_tolerancia * 60 <= extract(epoch from p_agora)
+    and x.ent_s >= 4 * 3600
+    and x.ent_s + p_tolerancia * 60 <= extract(epoch from p_agora)
     and not exists (select 1 from public.ponto_afastamentos a where a.matricula = f.matricula and p_data between a.inicio and a.fim)
     -- só quem bateu ponto em algum dos 5 dias anteriores: ausência prolongada (férias
     -- coletivas, por exemplo, que não aparecem nos afastamentos) não gera aviso todo dia

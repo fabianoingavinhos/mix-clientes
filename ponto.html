@@ -26,13 +26,30 @@
   .kpi[data-kpi].sel { border-color:var(--brand); background:var(--brand-soft); }
   a.hora-mapa { color:inherit; text-decoration:none; border-bottom:1px dotted var(--brand-2); }
   a.hora-mapa:hover { color:var(--brand); }
+  .abas.principal { position:sticky; top:0; z-index:6; background:var(--card); margin:14px -4px 10px; padding:8px 4px; border-bottom:1px solid var(--line); flex-wrap:nowrap; overflow-x:auto; scrollbar-width:thin; }
+  .abas.principal button { flex:0 0 auto; white-space:nowrap; }
+  .alvo { scroll-margin-top:70px; }
+  .grupo-t { font-size:12px; text-transform:uppercase; letter-spacing:.5px; color:var(--muted); font-weight:700; margin:16px 0 0; }
+  .grupo-t + .kpis { margin-top:8px; }
+  .atencao { border:1px solid var(--line); border-left:4px solid var(--brand); border-radius:10px; padding:12px 14px; margin:14px 0 4px; background:#fff; }
+  .atencao.ok { border-left-color:var(--ok); }
+  .atencao h2 { font-size:14px; margin:0 0 8px; }
+  .atencao ul { list-style:none; margin:0; padding:0; display:grid; gap:6px; }
+  .atencao li button { all:unset; cursor:pointer; display:flex; gap:8px; align-items:baseline; width:100%; box-sizing:border-box; padding:6px 8px; border-radius:8px; font-size:13.5px; line-height:1.35; }
+  .atencao li button:hover { background:var(--brand-soft); }
+  .atencao li button:focus-visible { outline:2px solid var(--brand); }
+  .atencao li b { flex:0 0 auto; min-width:28px; text-align:right; font-size:15px; }
+  .atencao li small { color:var(--muted); }
+  details.dobra { margin:4px 0 10px; }
+  details.dobra > summary { cursor:pointer; font-weight:600; font-size:14px; padding:6px 0; list-style-position:inside; }
+  details.dobra > summary small { font-weight:400; color:var(--muted); }
+  .jor input[type=time] { height:32px; padding:0 6px; border:1px solid var(--line); border-radius:8px; font:inherit; font-size:13px; width:104px; }
   .exp { display:flex; gap:6px; flex-wrap:wrap; }
   .progresso { height:8px; background:#e9edf2; border-radius:4px; overflow:hidden; margin:8px 0; max-width:420px; }
   .progresso > div { height:100%; background:var(--brand); transition:width .2s; }
   input.ll { width:170px; height:32px; padding:0 8px; border:1px solid var(--line); border-radius:8px; font:inherit; font-size:13px; }
   a.func { color:inherit; text-decoration:none; border-bottom:1px dotted var(--muted); cursor:pointer; }
   a.func:hover { color:var(--brand); border-bottom-color:var(--brand); }
-  .alvo { scroll-margin-top:12px; }
   @keyframes pisca { from { background:var(--brand-soft); } to { background:transparent; } }
   .alvo.pisca { animation:pisca 1.2s ease-out; border-radius:6px; }
   .kpi .v small { font-size:13px; font-weight:400; color:var(--muted); }
@@ -103,14 +120,15 @@
   const hoje = hojeRecife();
   const S = {
     mes: hoje.slice(0, 7), dia: hoje, dep: "", q: "", aba: GESTOR ? "dia" : "func", funcSel: p.ponto_matricula || "", kpi: "", heSoExcesso: false, alvo: "",
-    usuarios: [], cfg: null, onde: new Map(), raio: 150, enderecos: [], filtroOnde: "", geo: null, envio: "", exportando: "", escala: new Map(), legalTipo: "", legalSoDia: false,
+    usuarios: [], cfg: null, onde: new Map(), raio: 150, enderecos: [], filtroOnde: "", geo: null, envio: "", exportando: "", jorAberto: false, escala: new Map(), legalTipo: "", legalSoDia: false, jornadas: new Map(), alertasHoje: [],
+    grafico: LS.get("mix.ponto.grafico", "1") === "1",
     minIntervalo: Math.max(15, Number(LS.get("mix.ponto.minIntervalo", "60")) || 60), curtas: LS.get("mix.ponto.curtas", "0") === "1",
     limiteHE: Math.max(0, Number(LS.get("mix.ponto.limiteHE", "20")) || 0),
     func: [], bat: [], res: new Map(), sync: null, erro: "", carregando: true, sincronizando: false
   };
 
-  async function carregar() {
-    S.carregando = true; S.erro = ""; render();
+  async function carregar(silencioso) {
+    if (!silencioso) { S.carregando = true; S.erro = ""; render(); }
     try {
       const [ano, mes] = S.mes.split("-").map(Number);
       const ini = S.mes + "-01", fim = S.mes + "-" + p2(new Date(ano, mes, 0).getDate());
@@ -129,6 +147,9 @@
         if (!cf.error) S.cfg = (cf.data || [])[0] || null;
         const es = await tudo("ponto_escala", "matricula,data,escala,jornada", (q) => q.gte("data", ini).lte("data", fim).order("matricula").order("data")).catch(() => null);
         S.escala = new Map(); if (es) for (const e of es) if (e.escala) S.escala.set(e.matricula + "|" + e.data, e.escala + "||" + (e.jornada || ""));
+        const [jo, al] = await Promise.all([sb.from("ponto_jornadas").select("escala,jornada,entrada,intervalo_ini,intervalo_fim,saida"), sb.from("ponto_alertas").select("pis,entrada_prevista").eq("data", hoje)]);
+        S.jornadas = new Map(); if (!jo.error) for (const j of jo.data || []) S.jornadas.set(j.escala + "||" + (j.jornada || ""), j);
+        S.alertasHoje = al.error ? [] : (al.data || []);
         const en = await tudo("ponto_enderecos", "matricula,endereco,lat,lng,situacao", (q) => q.order("matricula")).catch(() => null);
         if (en) S.enderecos = en;
       }
@@ -140,6 +161,7 @@
       // dia em foco: hoje se for o mês atual; senão o último dia com batida
       if (S.dia.slice(0, 7) !== S.mes) S.dia = S.bat.length ? S.bat[S.bat.length - 1].data : ini;
     } catch (e) {
+      if (silencioso) return; // a atualização automática não troca a tela por um erro passageiro
       S.erro = /ponto_|relation|schema cache/i.test(e.message || "")
         ? "As tabelas do ponto ainda não existem. Execute o arquivo schema_ponto.sql no SQL Editor do Supabase."
         : "Não foi possível carregar o ponto: " + (e.message || e);
@@ -420,7 +442,12 @@
       guarda(pis + "|" + J, m); guarda("g|" + J, m);
     }
     const habitual = new Map();
+    const emMin = (t) => t ? +String(t).slice(0, 2) * 60 + +String(t).slice(3, 5) : null;
+    const oficial = (J) => { const o = S.jornadas.get(J); if (!o) return null; const e = emMin(o.entrada), sd = emMin(o.saida), i1 = emMin(o.intervalo_ini), i2 = emMin(o.intervalo_fim);
+      if (e == null || sd == null || sd <= e) return null; return i1 != null && i2 != null && i2 > i1 ? { n: 4, t: [e, i1, i2, sd], oficial: true } : { n: 2, t: [e, sd], oficial: true }; };
+    const doGrupo = (J) => { const a = amostras.get("g|" + J); if (!a) return null; const n = a[4].length >= a[2].length ? 4 : 2; return a[n].length >= 5 ? { n, t: Array.from({ length: n }, (_, i) => mediana(a[n].map((m) => m[i]))) } : null; };
     const horario = (pis, J) => {
+      const o = oficial(J); if (o) return o;
       for (const k of [pis + "|" + J, "g|" + J]) {
         if (!habitual.has(k)) { const a = amostras.get(k); let h = null; if (a) { const n = a[4].length >= a[2].length ? 4 : 2; if (a[n].length >= 5) h = { n, t: Array.from({ length: n }, (_, i) => mediana(a[n].map((m) => m[i]))), daPessoa: k[0] !== "g" }; } habitual.set(k, h); }
         if (habitual.get(k)) return habitual.get(k);
@@ -447,19 +474,24 @@
         const J = S.escala.get(porPis.get(pis).matricula + "|" + d), h = J ? horario(pis, J) : null;
         if (!h) continue;
         const previsto = h.t[h.n - 1] - h.t[0] - (h.n === 4 ? h.t[2] - h.t[1] : 0), extra = trab - previsto;
-        if (extra > 120) mais("extra", pis, d, `${dur(extra)} além da jornada habitual de ${dur(previsto)} (trabalhou ${dur(trab)})`, extra);
-        if (m.length === h.n) {
+        if (extra > 120) mais("extra", pis, d, `${dur(extra)} além da jornada ${h.oficial ? "oficial" : "habitual"} de ${dur(previsto)} (trabalhou ${dur(trab)})`, extra);
+        if (h.oficial || m.length === h.n) {
           const dE = Math.round(m[0] - h.t[0]), dS = Math.round(m[m.length - 1] - h.t[h.n - 1]);
           if (Math.abs(dE) > 5 || Math.abs(dS) > 5 || Math.abs(dE) + Math.abs(dS) > 10) {
             const txt = (x, nome, ref) => x === 0 ? "" : `${nome} ${dur(x)} ${x > 0 ? "depois" : "antes"} das ${hm(ref)}`;
-            mais("tol", pis, d, [txt(dE, "entrada", h.t[0]), txt(dS, "saída", h.t[h.n - 1])].filter(Boolean).join("; ") + ` · ${Math.abs(dE) + Math.abs(dS)} min no dia` + (h.daPessoa ? "" : " (horário da escala)"), Math.abs(dE) + Math.abs(dS));
+            mais("tol", pis, d, [txt(dE, "entrada", h.t[0]), txt(dS, "saída", h.t[h.n - 1])].filter(Boolean).join("; ") + ` · ${Math.abs(dE) + Math.abs(dS)} min no dia` + (h.oficial ? " (horário oficial)" : h.daPessoa ? "" : " (horário da escala)"), Math.abs(dE) + Math.abs(dS));
           }
         }
       }
     }
     lista.sort((a, b) => b.d.localeCompare(a.d) || a.f.nome.localeCompare(b.f.nome, "pt") || a.tipo.localeCompare(b.tipo));
     const cont = { tol: 0, inter: 0, intra: 0, extra: 0 }; for (const a of lista) cont[a.tipo]++;
-    return { lista, cont, graves: cont.inter + cont.intra + cont.extra, temEscala: S.escala.size > 0 };
+    // jornadas do mês, para a tela de horário oficial
+    const jornadas = new Map();
+    for (const [k, J] of S.escala) { if (!jornadas.has(J)) jornadas.set(J, new Set()); jornadas.get(J).add(k.slice(0, -11)); }
+    const quadro = [...jornadas].map(([J, mats]) => ({ J, escala: J.split("||")[0], jornada: J.split("||")[1], pessoas: mats.size, habitual: doGrupo(J), oficial: S.jornadas.get(J) || null }))
+      .sort((a, b) => a.escala.localeCompare(b.escala, "pt") || a.jornada.localeCompare(b.jornada, "pt"));
+    return { lista, cont, graves: cont.inter + cont.intra + cont.extra, temEscala: S.escala.size > 0, quadro, hm };
   }
   function abaLegal(c) {
     const L = c.legal, lista = L.lista.filter((a) => (!S.legalTipo || a.tipo === S.legalTipo) && (!S.legalSoDia || a.d === S.dia));
@@ -479,7 +511,15 @@
       ${!L.temEscala ? `<div class="msg info">${GESTOR ? "A escala deste mês ainda não foi carregada, então" : "Para o seu perfil"} aparecem só os alertas de interjornada e intrajornada. Tolerância e hora extra do dia dependem da escala.</div>` : ""}
       ${tabela([["Dia"], ["Dia da semana"], ["Funcionário"], ["Departamento"], ["Alerta"], ["Detalhe"]], l, "Nenhum alerta com esse filtro.")}
       <p class="nota"><b>Tolerância (CLT, art. 58, § 1º):</b> variações de até 5 minutos por marcação, limitadas a 10 minutos no dia, não contam como atraso nem como hora extra; o alerta aparece quando a entrada ou a saída passam disso. <b>Interjornada (art. 66):</b> menos de 11 horas entre a última batida de um dia e a primeira do seguinte. <b>Intrajornada (art. 71):</b> jornada acima de 6 horas com intervalo menor que o mínimo; a tela só avisa quando faltam mais de 5 minutos para o mínimo. <b>Mais de 2 h extras (art. 59):</b> mais de 2 horas além da jornada no mesmo dia.</p>
-      <p class="nota">O Ahgora não informa o horário de cada jornada pelo webservice. A tolerância e a hora extra do dia usam o <b>horário habitual</b>: a mediana das batidas da própria pessoa naquela jornada neste mês (ou da escala, quando ela tem menos de 5 dias). Dias com número ímpar de batidas, o dia de hoje e o turno noturno (batida antes das 4h) não são avaliados. Use como triagem; a apuração oficial é a do Ahgora.</p>`;
+      ${GESTOR && L.quadro.length ? `<details class="dobra jor" ${S.jorAberto ? "open" : ""} id="jorDet"><summary>Horário oficial das jornadas <small>(${L.quadro.filter((q) => q.oficial && q.oficial.entrada && q.oficial.saida).length} de ${L.quadro.length} informadas · deixa a tolerância e a hora extra exatas)</small></summary>
+        ${tabela([["Escala"], ["Jornada"], ["Pessoas", "num"], ["Horário habitual"], ["Entrada"], ["Início do intervalo"], ["Fim do intervalo"], ["Saída"], [""]], L.quadro.map((q, i) => { const o = q.oficial || {}, t = (v) => v ? String(v).slice(0, 5) : "";
+          return `<tr data-jor="${i}"><td data-l="Escala">${esc(q.escala)}</td><td data-l="Jornada">${esc(q.jornada.replace(" da escala " + q.escala, ""))}</td><td data-l="Pessoas" class="num">${q.pessoas}</td>
+            <td data-l="Horário habitual" class="horas">${q.habitual ? q.habitual.t.map(L.hm).join(" · ") : `<span class="muted">poucos dias</span>`}</td>
+            <td data-l="Entrada"><input type="time" data-c="entrada" value="${t(o.entrada)}" aria-label="Entrada"></td><td data-l="Início do intervalo"><input type="time" data-c="intervalo_ini" value="${t(o.intervalo_ini)}" aria-label="Início do intervalo"></td>
+            <td data-l="Fim do intervalo"><input type="time" data-c="intervalo_fim" value="${t(o.intervalo_fim)}" aria-label="Fim do intervalo"></td><td data-l="Saída"><input type="time" data-c="saida" value="${t(o.saida)}" aria-label="Saída"></td>
+            <td><button class="btn ghost sm" type="button" data-jsalvar="${i}">Salvar</button></td></tr>`; }), "")}
+        <p class="nota">Preencha pelo menos a entrada e a saída; o intervalo é opcional. Para voltar ao horário habitual, apague os quatro campos e salve.</p></details>` : ""}
+      <p class="nota">O Ahgora não informa o horário de cada jornada pelo webservice. Onde não há horário oficial informado, a tolerância e a hora extra do dia usam o <b>horário habitual</b>: a mediana das batidas da própria pessoa naquela jornada neste mês (ou da escala, quando ela tem menos de 5 dias). Dias com número ímpar de batidas, o dia de hoje e o turno noturno (batida antes das 4h) não são avaliados. Use como triagem; a apuração oficial é a do Ahgora.</p>`;
   }
 
   // ------------------------------------------------------------ bibliotecas sob demanda
@@ -629,6 +669,7 @@
     const txt = (n) => (n.textContent || "").replace(/\s+/g, " ").trim();
     const blocos = [];
     root.querySelectorAll(".table-wrap table").forEach((tb) => {
+      if (tb.closest("details.jor")) return; // tabela de configuração, não é relatório
       let h = tb.closest(".table-wrap").previousElementSibling;
       while (h && !h.matches("h2.sec")) h = h.previousElementSibling;
       const cab = [...tb.tHead.rows[0].cells].map(txt);
@@ -638,7 +679,7 @@
       }));
       blocos.push({ titulo: h ? txt(h) : "Dados", cab, linhas });
     });
-    const kpis = [...root.querySelectorAll(".kpis .kpi")].map((k) => [txt(k.querySelector(".l")), txt(k.querySelector(".v")), k.querySelector(".s") ? txt(k.querySelector(".s")) : ""]);
+    const kpis = [...root.querySelectorAll(".kpis > .kpi")].map((k) => [txt(k.querySelector(".l")), txt(k.querySelector(".v")), k.querySelector(".s") ? txt(k.querySelector(".s")) : ""]);
     const h1 = root.querySelector("h1"), sub = root.querySelector(".client-head .sub");
     const filtros = [["Mês", S.mes.slice(5) + "/" + S.mes.slice(0, 4)], ...(root.querySelector("#fDia") ? [["Dia", dataBR(S.dia)]] : []), ...(S.dep ? [["Departamento", S.dep]] : []), ...(S.q.trim() ? [["Busca", S.q.trim()]] : [])];
     return { titulo: h1 ? txt(h1) : "Ponto", sub: sub ? txt(sub) : "", filtros, kpis, blocos, gerado: new Date().toLocaleString("pt-BR", { timeZone: "America/Recife", dateStyle: "short", timeStyle: "short" }) };
@@ -714,7 +755,28 @@
     S.exportando = ""; render();
   }
 
+  // O que pede ação agora (sempre sobre o dia de hoje, só quando o mês aberto é o atual).
+  function atencao(c) {
+    if (S.mes !== hoje.slice(0, 7)) return "";
+    const itens = [];
+    const bateuHoje = new Set(S.bat.filter((b) => b.data === hoje).map((b) => b.pis)), visiveis = new Set(c.ativos.map((f) => f.pis));
+    const faltam = S.alertasHoje.filter((a) => visiveis.has(a.pis) && !bateuHoje.has(a.pis)).map((a) => c.quem(a.pis).nome);
+    if (faltam.length) itens.push(["nao", faltam.length, "já deveriam ter batido o ponto hoje e não bateram", faltam.slice(0, 4).join(", ") + (faltam.length > 4 ? " e mais " + (faltam.length - 4) : "")]);
+    const inter = c.legal.lista.filter((a) => a.tipo === "inter" && a.d === hoje);
+    if (inter.length) itens.push(["inter", inter.length, "entraram hoje com menos de 11h de descanso (interjornada)", inter.slice(0, 4).map((a) => a.f.nome).join(", ") + (inter.length > 4 ? " e mais " + (inter.length - 4) : "")]);
+    const ant = [...c.porDia.keys()].filter((d) => d < hoje).sort().pop();
+    const imp = ant ? c.impares.filter((x) => x.d === ant) : [];
+    if (imp.length) itens.push(["imp", imp.length, `ficaram com batida ímpar em ${dataBR(ant).slice(0, 5)} (marcação faltando para ajustar)`, ""]);
+    const graves = ant ? c.legal.lista.filter((a) => a.d === ant && a.tipo !== "tol") : [];
+    if (graves.length) itens.push(["legalAnt", graves.length, `alertas legais em ${dataBR(ant).slice(0, 5)} (intervalo, interjornada ou mais de 2h extras)`, ""]);
+    if (c.temOnde) { const casaHoje = new Set(S.bat.filter((b) => b.data === hoje && visiveis.has(b.pis) && c.emCasa(b) === true).map((b) => b.pis)); if (casaHoje.size) itens.push(["casa", casaHoje.size, "bateram o ponto em casa hoje", ""]); }
+    S.atencaoAnt = ant || "";
+    if (!itens.length) return `<div class="atencao ok"><h2>Nada pedindo atenção agora</h2><small class="muted">Ninguém atrasado para bater o ponto, sem interjornada curta hoje e sem pendência do último dia.</small></div>`;
+    return `<div class="atencao"><h2>Precisa de atenção</h2><ul>${itens.map(([k, n, t, d]) => `<li><button type="button" data-at="${k}"><b>${fmtInt(n)}</b><span>${esc(t)}${d ? `<br><small>${esc(d)}</small>` : ""}</span></button></li>`).join("")}</ul></div>`;
+  }
+
   function render() {
+    const abasAntes = el("abasP") ? el("abasP").scrollLeft : 0;
     const foco = document.activeElement && document.activeElement.id, pos = foco === "fQ" ? document.activeElement.selectionStart : null;
     const deps = [...new Set(S.func.filter((f) => f.ativo).map((f) => f.departamento || ""))].filter(Boolean).sort((a, b) => a.localeCompare(b, "pt"));
     const semDados = !S.carregando && !S.erro && !S.func.length;
@@ -753,25 +815,29 @@
         ${GESTOR && S.sync && S.sync.status === "parcial" && S.sync.mensagem ? `<div class="msg warn">${esc(S.sync.mensagem)}</div>` : ""}
         ${c && simples ? abaFunc(c) : ""}
         ${c && !simples ? `
+        ${atencao(c)}
+        <div class="grupo-t">${ehHoje ? "Hoje" : "Dia"} · ${dataBR(S.dia)} (${DIAS[diaSemana(S.dia)]})</div>
         <div class="kpis">
-          <button type="button" data-kpi="func" class="kpi${S.kpi === "func" ? " sel" : ""}"><div class="l">Funcionários ativos</div><div class="v">${fmtInt(c.ativos.length)}</div><div class="s">${S.dep ? esc(S.dep) : "todos os departamentos"}</div></button>
           <button type="button" data-kpi="bateu" class="kpi ${pct >= 90 ? "ok" : ""}${S.kpi === "bateu" ? " sel" : ""}"><div class="l">Bateram ${ehHoje ? "hoje" : "em " + dataBR(S.dia).slice(0, 5)}</div><div class="v">${fmtInt(c.ativosQueBateram)} <small>de ${fmtInt(c.ativos.length)} · ${pct}%</small></div><div class="s">${c.doDia.length} batida(s) no dia</div></button>
           <button type="button" data-kpi="nao" class="kpi ${c.naoBateram.length ? "warn" : "ok"}${S.kpi === "nao" ? " sel" : ""}"><div class="l">Sem batida ${ehHoje ? "hoje" : "no dia"}</div><div class="v">${fmtInt(c.naoBateram.length)}</div><div class="s">inclui folgas e afastados</div></button>
-          <button type="button" data-kpi="batidas" class="kpi${S.kpi === "batidas" ? " sel" : ""}"><div class="l">Batidas no mês</div><div class="v">${fmtInt(c.bat.length)}</div><div class="s">${c.porDia.size} dia(s) com batida</div></button>
+          <button type="button" data-kpi="batidas" class="kpi${S.kpi === "batidas" ? " sel" : ""}"><div class="l">Batidas ${ehHoje ? "de hoje" : "do dia"}</div><div class="v">${fmtInt(c.doDia.length)}</div><div class="s">${fmtInt(c.bat.length)} no mês, em ${c.porDia.size} dia(s)</div></button>
+          ${c.temOnde ? `<button type="button" data-kpi="casa" class="kpi ${c.casaNoDia.size ? "warn" : "ok"}${S.kpi === "casa" ? " sel" : ""}"><div class="l">Bateram em casa ${ehHoje ? "hoje" : "no dia"}</div><div class="v">${fmtInt(c.casaNoDia.size)}</div><div class="s">a até ${fmtInt(S.raio)} m do endereço</div></button>` : ""}
+        </div>
+        <div class="grupo-t">Mês · ${esc(S.mes.slice(5))}/${esc(S.mes.slice(0, 4))}</div>
+        <div class="kpis">
+          <button type="button" data-kpi="func" class="kpi${S.kpi === "func" ? " sel" : ""}"><div class="l">Funcionários ativos</div><div class="v">${fmtInt(c.ativos.length)}</div><div class="s">${S.dep ? esc(S.dep) : "todos os departamentos"}</div></button>
           <button type="button" data-kpi="impares" class="kpi ${c.diasImpares ? "warn" : "ok"}${S.kpi === "impares" ? " sel" : ""}"><div class="l">Batidas ímpares</div><div class="v">${fmtInt(c.diasImpares)}</div><div class="s">dias de funcionário, sem contar hoje</div></button>
           <button type="button" data-kpi="he" class="kpi${S.kpi === "he" ? " sel" : ""}"><div class="l">Hora extra no mês</div><div class="v">${fmtH(c.heTotal)}</div><div class="s">${c.comHE.length} funcionário(s)</div></button>
           <button type="button" data-kpi="excesso" class="kpi ${c.excesso.length ? "bad" : "ok"}${S.kpi === "excesso" ? " sel" : ""}"><div class="l">Excesso de hora extra</div><div class="v">${fmtInt(c.excesso.length)}</div><div class="s">acima de ${S.limiteHE}h no mês</div></button>
           <button type="button" data-kpi="neg" class="kpi ${c.saldoNeg.length ? "bad" : "ok"}${S.kpi === "neg" ? " sel" : ""}"><div class="l">Banco de horas negativo</div><div class="v">${fmtInt(c.saldoNeg.length)}</div><div class="s">${c.saldoNeg.length ? fmtH(c.saldoNegTotal) + " somados" : "ninguém com saldo negativo"}</div></button>
-          ${c.temOnde ? `<button type="button" data-kpi="casa" class="kpi ${c.casaNoDia.size ? "warn" : "ok"}${S.kpi === "casa" ? " sel" : ""}"><div class="l">Bateram em casa ${ehHoje ? "hoje" : "no dia"}</div><div class="v">${fmtInt(c.casaNoDia.size)}</div><div class="s">a até ${fmtInt(S.raio)} m do endereço</div></button>` : ""}
           <button type="button" data-kpi="legal" class="kpi ${c.legal.graves ? "bad" : "ok"}${S.kpi === "legal" ? " sel" : ""}"><div class="l">Alertas legais no mês</div><div class="v">${fmtInt(c.legal.graves)}</div><div class="s">${c.legal.cont.inter} interjornada · ${c.legal.cont.intra} intrajornada · ${c.legal.cont.extra} acima de 2h extras${c.legal.cont.tol ? " · mais " + fmtInt(c.legal.cont.tol) + " dias fora da tolerância" : ""}</div></button>
           <button type="button" data-kpi="ocorr" class="kpi ${c.ocorr.length ? "warn" : "ok"}${S.kpi === "ocorr" ? " sel" : ""}"><div class="l">Faltas e atrasos</div><div class="v">${fmtInt(c.ocorr.length)}</div><div class="s">funcionário(s) com ocorrência</div></button>
         </div>
-        <h2 class="sec">Funcionários que bateram ponto por dia <small>(toque num dia para ver o detalhe)</small></h2>
-        ${grafico(c)}
-        <div class="abas" role="tablist">
+        <div class="abas principal" role="tablist" id="abasP">
           ${[["dia", "Quem bateu e quem não bateu", ""], ["batidas", "Dia e hora das batidas", c.doDia.length], ["func", "Ponto diário por funcionário", ""], ["impares", "Batidas ímpares", c.diasImpares], ["he", "Hora extra", c.excesso.length ? c.excesso.length + " em excesso" : c.comHE.length], ["neg", "Horas negativas", c.negativos.length], ["ocorr", "Faltas e atrasos", c.ocorr.length], ["legal", "Alertas legais", c.legal.graves], ...(GESTOR ? [["end", "Endereços", S.enderecos.length || ""], ["cfg", ADMIN ? "Vínculos e alertas" : "Alertas", ""]] : [])]
             .map(([k, n, q]) => `<button type="button" role="tab" aria-selected="${S.aba === k}" data-aba="${k}" class="${S.aba === k ? "on" : ""}">${n}${q !== "" ? ` <em>(${q})</em>` : ""}</button>`).join("")}
         </div>
+        ${["dia", "batidas"].includes(S.aba) ? `<details class="dobra" id="grafDet" ${S.grafico ? "open" : ""}><summary>Funcionários que bateram ponto por dia <small>(toque num dia para trocar o dia)</small></summary>${grafico(c)}</details>` : ""}
         ${({ dia: abaDia, batidas: abaBatidas, func: abaFunc, impares: abaImpares, he: abaHE, neg: abaNeg, ocorr: abaOcorr, cfg: abaCfg, end: abaEnd, legal: abaLegal }[S.aba] || abaDia)(c)}
         ${!c.temTotais ? `<p class="nota">O Ahgora ainda não devolveu totais apurados para este mês; hora extra, horas negativas e faltas ficam vazias.</p>` : ""}` : ""}
       </div>
@@ -787,6 +853,30 @@
     on("lSoDia", "onclick", () => { S.legalSoDia = !S.legalSoDia; render(); });
     on("lMin", "onchange", (e) => { S.minIntervalo = Math.max(15, Math.min(120, Number(e.target.value) || 60)); LS.set("mix.ponto.minIntervalo", String(S.minIntervalo)); render(); });
     on("lCurtas", "onchange", (e) => { S.curtas = e.target.value === "1"; LS.set("mix.ponto.curtas", S.curtas ? "1" : "0"); render(); });
+    // painel de atenção: leva direto à lista que resolve
+    root.querySelectorAll("[data-at]").forEach((b) => b.onclick = () => {
+      const k = b.dataset.at; S.kpi = ""; S.heSoExcesso = false; S.filtroOnde = "";
+      if (k === "nao") { S.dia = hoje; S.aba = "dia"; S.alvo = "secNao"; }
+      else if (k === "inter") { S.dia = hoje; S.aba = "legal"; S.legalTipo = "inter"; S.legalSoDia = true; S.alvo = "secLegal"; }
+      else if (k === "imp") { S.aba = "impares"; S.alvo = "secImpares"; }
+      else if (k === "legalAnt") { S.dia = S.atencaoAnt || S.dia; S.aba = "legal"; S.legalTipo = ""; S.legalSoDia = true; S.alvo = "secLegal"; }
+      else if (k === "casa") { S.dia = hoje; S.aba = "batidas"; S.filtroOnde = "casa"; S.alvo = "secBatidas"; }
+      render();
+    });
+    const gd = el("grafDet"); if (gd) gd.ontoggle = () => { S.grafico = gd.open; LS.set("mix.ponto.grafico", gd.open ? "1" : "0"); };
+    const jd = el("jorDet"); if (jd) jd.ontoggle = () => { S.jorAberto = jd.open; };
+    root.querySelectorAll("[data-jsalvar]").forEach((b) => b.onclick = async () => {
+      const q = c.legal.quadro[+b.dataset.jsalvar], tr = b.closest("tr"), v = {};
+      tr.querySelectorAll("input[data-c]").forEach((x) => { v[x.dataset.c] = x.value || null; });
+      const vazio = !v.entrada && !v.intervalo_ini && !v.intervalo_fim && !v.saida;
+      if (!vazio && (!v.entrada || !v.saida || v.saida <= v.entrada)) { S.erro = "Informe a entrada e a saída da jornada (a saída depois da entrada)."; render(); return; }
+      if (!vazio && ((v.intervalo_ini && !v.intervalo_fim) || (!v.intervalo_ini && v.intervalo_fim) || (v.intervalo_ini && v.intervalo_fim <= v.intervalo_ini))) { S.erro = "Informe o início e o fim do intervalo (o fim depois do início), ou deixe os dois em branco."; render(); return; }
+      const r = vazio ? await sb.from("ponto_jornadas").delete().eq("escala", q.escala).eq("jornada", q.jornada)
+        : await sb.from("ponto_jornadas").upsert([{ escala: q.escala, jornada: q.jornada, ...v, atualizado_em: new Date().toISOString() }], { onConflict: "escala,jornada" });
+      if (r.error) { S.erro = "Não foi possível salvar o horário: " + r.error.message; render(); return; }
+      if (vazio) S.jornadas.delete(q.J); else S.jornadas.set(q.J, { escala: q.escala, jornada: q.jornada, ...v });
+      S.erro = ""; S.jorAberto = true; render(); if (Mix.toast) Mix.toast(vazio ? "Voltou ao horário habitual" : "Horário oficial salvo");
+    });
     on("btnXlsx", "onclick", () => exportar("xlsx"));
     on("btnPdf", "onclick", () => exportar("pdf"));
     on("eArq", "onchange", (e) => { const f = e.target.files && e.target.files[0]; if (f) enviarEnderecos(f); });
@@ -826,11 +916,19 @@
     root.querySelectorAll("[data-onde]").forEach((b) => b.onclick = () => { S.filtroOnde = b.dataset.onde; S.kpi = S.filtroOnde === "casa" ? "casa" : "batidas"; render(); });
     root.querySelectorAll("[data-he]").forEach((b) => b.onclick = () => { S.heSoExcesso = b.dataset.he === "1"; S.kpi = S.heSoExcesso ? "excesso" : "he"; render(); });
     root.querySelectorAll("[data-func]").forEach((a) => a.onclick = (e) => { e.preventDefault(); S.funcSel = a.dataset.func; S.aba = "func"; S.kpi = ""; S.alvo = "secFunc"; render(); });
+    const ap = el("abasP"); if (ap) { ap.scrollLeft = abasAntes; const at = ap.querySelector("button.on"); if (at && (at.offsetLeft < ap.scrollLeft || at.offsetLeft + at.offsetWidth > ap.scrollLeft + ap.clientWidth)) ap.scrollLeft = Math.max(0, at.offsetLeft - 24); }
     if (S.alvo) { const t = el(S.alvo); S.alvo = ""; if (t) { t.scrollIntoView({ behavior: "smooth", block: "start" }); t.classList.add("pisca"); } }
     if (foco === "fQ" && el("fQ")) { const i = el("fQ"); i.focus(); try { i.setSelectionRange(pos, pos); } catch (_) {} }
   }
 
   carregar();
+  // Atualização automática: relê o banco a cada 10 minutos (o servidor já busca o Ahgora sozinho),
+  // sem interromper quem está digitando, enviando planilha ou com a tela em segundo plano.
+  setInterval(() => {
+    const a = document.activeElement, digitando = a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName);
+    if (document.visibilityState !== "visible" || S.carregando || S.sincronizando || S.geo || S.exportando || digitando || S.mes !== hojeRecife().slice(0, 7)) return;
+    carregar(true);
+  }, 10 * 60 * 1000);
 })();
 </script>
 </body>
