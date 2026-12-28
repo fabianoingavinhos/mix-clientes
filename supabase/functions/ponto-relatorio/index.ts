@@ -271,6 +271,7 @@ function montar(D, hoje) {
   if (H.length) blocos.push({ titulo: "Últimos meses", cab: ["Indicador", ...D.hist.map((h) => MESES[+h.mes.slice(5) - 1] + "/" + h.mes.slice(2, 4))],
     linhas: [
       ["Batidas ímpares", ...D.hist.map((h) => h.batidas ? int(h.impares) : "-")],
+      ["Hora extra lançada", ...D.hist.map((h) => h.com_totais ? int(Math.round((h.he_min || 0) / 60)) + "h" : "-")],
       ["Horas além do previsto (banco + hora extra)", ...D.hist.map((h) => h.com_totais ? int(Math.round((h.pos_min || 0) / 60)) + "h" : "-")],
       ["Interjornada", ...D.hist.map((h) => h.batidas ? int(h.inter) : "-")],
       ["Intrajornada", ...D.hist.map((h) => h.batidas ? int(h.intra) : "-")],
