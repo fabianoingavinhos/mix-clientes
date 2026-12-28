@@ -338,7 +338,9 @@ as $$
   he as (
     select r.competencia as mes, count(distinct r.matricula)::integer as com_totais,
       coalesce(sum(case when r.nome ~* '^hora extra' and r.nome !~* '\(dias\)' and r.valor ~ '^\s*\d+:\d{2}\s*$'
-        then split_part(btrim(r.valor), ':', 1)::integer * 60 + split_part(btrim(r.valor), ':', 2)::integer else 0 end), 0)::integer as he_min
+        then split_part(btrim(r.valor), ':', 1)::integer * 60 + split_part(btrim(r.valor), ':', 2)::integer else 0 end), 0)::integer as he_min,
+      coalesce(sum(case when r.nome ~* '^horas mensais positivas$' and r.valor ~ '^\s*\d+:\d{2}\s*$'
+        then split_part(btrim(r.valor), ':', 1)::integer * 60 + split_part(btrim(r.valor), ':', 2)::integer else 0 end), 0)::integer as pos_min
     from public.ponto_resultados r cross join par
     where r.competencia in (select mes from meses)
       and r.matricula in (select f.matricula from public.ponto_funcionarios f where f.ativo and (par.gestor or f.pis in (select public.ponto_pis_visiveis())))
@@ -346,7 +348,7 @@ as $$
   )
   select coalesce(jsonb_agg(jsonb_build_object('mes', to_char(ms.mes, 'YYYY-MM'),
            'batidas', coalesce(i.batidas, 0), 'impares', coalesce(i.impares, 0), 'inter', coalesce(i.inter, 0), 'intra', coalesce(i.intra, 0),
-           'he_min', coalesce(h.he_min, 0), 'com_totais', coalesce(h.com_totais, 0)) order by ms.mes), '[]'::jsonb)
+           'he_min', coalesce(h.he_min, 0), 'pos_min', coalesce(h.pos_min, 0), 'com_totais', coalesce(h.com_totais, 0)) order by ms.mes), '[]'::jsonb)
   from meses ms left join ind i on i.mes = ms.mes left join he h on h.mes = ms.mes;
 $$;
 revoke all on function public.ponto_indicadores(date, integer, integer) from public, anon;

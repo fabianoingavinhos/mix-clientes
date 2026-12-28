@@ -378,11 +378,12 @@
     return `<details class="dobra" id="histDet" ${S.histAberto ? "open" : ""}><summary>Últimos 6 meses <small>(até ${nomeMes(S.mes)} · toque num mês para abrir)</small></summary>
       <div class="hist">
         ${painel("Batidas ímpares", "dias com marcação faltando", "impares", (v) => fmtInt(v), semBat)}
-        ${painel("Hora extra no mês", "horas, total dos funcionários", "he_min", (v) => fmtInt(Math.round(v / 60)) + "h", semTot)}
+        ${painel("Hora extra no mês", "horas lançadas como hora extra", "he_min", (v) => fmtInt(Math.round(v / 60)) + "h", semTot)}
         ${painel("Interjornada", "descansos menores que 11h", "inter", (v) => fmtInt(v), semBat)}
         ${painel("Intrajornada", "dias sem o intervalo mínimo", "intra", (v) => fmtInt(v), semBat)}
       </div>
       ${faltam.length ? `<p class="nota">${faltam.length === 1 ? "O mês" : "Os meses"} ${faltam.map((h) => nomeMes(h.mes)).join(", ")} ainda não ${faltam.length === 1 ? "foi carregado" : "foram carregados"} do Ahgora.${GESTOR ? ` <button class="btn ghost sm" id="btnHist" ${S.carregandoHist ? "disabled" : ""}>${S.carregandoHist ? `Carregando ${nomeMes(S.carregandoHist)}…` : "Carregar agora"}</button>` : ""}</p>` : ""}
+      ${H.some((h) => h.pos_min) ? `<p class="nota"><b>Horas positivas</b> (trabalhadas além do previsto, antes de separar banco de horas e hora extra): ${H.filter((h) => h.com_totais).map((h) => nomeMes(h.mes) + " " + fmtInt(Math.round((h.pos_min || 0) / 60)) + "h").join(" · ")}. Em mês em que as horas a mais vão para o banco, o gráfico de hora extra fica perto de zero.</p>` : ""}
       <p class="nota">Mesmas regras dos cartões e da aba Alertas legais, sem os filtros de departamento e funcionário. Interjornada e intrajornada contam só funcionários hoje ativos.</p>
     </details>`;
   }
