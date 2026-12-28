@@ -195,6 +195,10 @@ Em **Alertas legais → Horário oficial das jornadas**, quem administra o ponto
 
 A tela calcula as horas trabalhadas pelas batidas (entrada e saída aos pares): por dia nas listas, com total por semana (segunda a domingo) no **Ponto diário por funcionário**, e de todos na aba **Horas trabalhadas** (dia, semana, mês, média por dia e o total oficial do Ahgora). Semana acima de 44h recebe um selo. Dia com marcação faltando conta só os pares completos; jornada noturna não é somada; intervalo não batido conta como trabalhado.
 
+### Últimos 6 meses
+
+Acima das abas, o painel **Últimos 6 meses** mostra quatro gráficos (batidas ímpares, hora extra do mês, interjornada e intrajornada), calculados no banco pela função `ponto_indicadores`. Tocar num mês abre aquele mês. Meses ainda sem batidas aparecem vazios, com o botão **Carregar agora** para buscá-los no Ahgora.
+
 ### Registro de acesso
 
 Cada abertura da tela de ponto fica registrada (quem e quando) e aparece em **Administração → Uso → Acessos ao Controle de ponto**, visível só para o administrador.

@@ -77,6 +77,16 @@
   .vazio-t { padding:18px; color:var(--muted); text-align:center; }
   .msg.info { background:#eef3fb; color:#1f3d6e; }
   .nota { font-size:12.5px; color:var(--muted); margin:8px 0 0; }
+  .hist { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:14px; margin-top:6px; }
+  .hist .painel { border:1px solid var(--line); border-radius:10px; padding:10px 12px 8px; min-width:0; }
+  .hist .painel h3 { margin:0; font-size:13px; font-weight:700; }
+  .hist .painel p { margin:2px 0 0; font-size:11.5px; color:var(--muted); }
+  .hist .dias { height:96px; gap:6px; }
+  .hist .dias-x { gap:6px; }
+  .hist .dias .n { font-size:11px; color:var(--ink, inherit); font-weight:600; }
+  .hist .dias button.vazio .n { color:var(--muted); font-weight:400; }
+  @media (max-width: 900px) { .hist { grid-template-columns:repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 480px) { .hist { grid-template-columns:1fr; } }
   tr.semana td { background: var(--brand-soft, #f6eef0); font-size: 12.5px; border-top: 2px solid var(--line, #e5e7eb); }
 </style>
 </head>
@@ -146,7 +156,7 @@
   const semanaDe = (iso) => { const d = new Date(iso + "T12:00:00"), k = (d.getDay() + 6) % 7; d.setDate(d.getDate() - k); const f = (x) => x.getFullYear() + "-" + p2(x.getMonth() + 1) + "-" + p2(x.getDate()); const ini = f(d); d.setDate(d.getDate() + 6); return [ini, f(d)]; };
   const LIMITE_SEMANA = 44 * 60; // jornada semanal máxima (Constituição, art. 7º, XIII)
   const S = {
-    mes: hoje.slice(0, 7), dia: hoje, dep: "", q: "", aba: GESTOR ? "dia" : "func", funcSel: p.ponto_matricula || "", kpi: "", heSoExcesso: false, alvo: "",
+    mes: hoje.slice(0, 7), dia: hoje, dep: "", q: "", hist: null, histAberto: LS.get("mix.ponto.hist", "1") === "1", carregandoHist: false, aba: GESTOR ? "dia" : "func", funcSel: p.ponto_matricula || "", kpi: "", heSoExcesso: false, alvo: "",
     usuarios: [], cfg: null, onde: new Map(), raio: 150, enderecos: [], filtroOnde: "", geo: null, envio: "", exportando: "", jorAberto: false, escala: new Map(), legalTipo: "", legalSoDia: false, jornadas: new Map(), alertasHoje: [],
     grafico: LS.get("mix.ponto.grafico", "1") === "1",
     minIntervalo: Math.max(15, Number(LS.get("mix.ponto.minIntervalo", "60")) || 60), curtas: LS.get("mix.ponto.curtas", "0") === "1",
@@ -194,6 +204,31 @@
         : "Não foi possível carregar o ponto: " + (e.message || e);
     }
     S.carregando = false; render();
+    carregarHist();
+  }
+
+  // Indicadores dos últimos 6 meses (até o mês escolhido). Vem pronto do banco; se falhar, o painel só não aparece.
+  async function carregarHist() {
+    const mes = S.mes;
+    const r = await sb.rpc("ponto_indicadores", { p_fim: mes + "-01", p_meses: 6, p_min_intervalo: S.minIntervalo }).then((x) => x, () => ({ error: true }));
+    if (mes !== S.mes) return;
+    S.hist = !r.error && Array.isArray(r.data) ? r.data : null;
+    render();
+  }
+  // Busca no Ahgora os meses do gráfico que ainda não têm batidas (um de cada vez).
+  async function carregarMesesFaltando() {
+    if (S.carregandoHist || !S.hist) return;
+    const faltam = S.hist.filter((h) => !h.batidas).map((h) => h.mes);
+    let erro = "";
+    for (const m of faltam) {
+      S.carregandoHist = m; render();
+      const { data, error } = await sb.functions.invoke("ponto-sync", { body: { modo: "completo", mes: +m.slice(5), ano: +m.slice(0, 4) } }).then((x) => x, (e) => ({ error: e }));
+      if (error || (data && data.erro)) { erro = m.slice(5) + "/" + m.slice(0, 4) + ": " + ((data && data.erro) || (error && error.message) || "falha"); break; }
+      await carregarHist();
+    }
+    S.carregandoHist = false;
+    if (erro) S.erro = "Não foi possível carregar " + erro;
+    await carregarHist();
   }
 
   // Distância de cada batida até o endereço do funcionário (calculada no banco).
@@ -323,6 +358,33 @@
         <span class="n">${pes || ""}</span><span class="b" style="height:${Math.round(pes / max * 100)}%"></span></button>`;
     }).join("")}</div>
     <div class="dias-x">${dias.map((d) => `<span class="${d === S.dia ? "on" : ""}">${+d.slice(8)}</span>`).join("")}</div>`;
+  }
+
+  // Quatro gráficos pequenos, um por indicador (as escalas são diferentes), com os mesmos 6 meses.
+  const MESES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
+  function historico() {
+    const H = S.hist; if (!H || !H.length) return "";
+    const nomeMes = (m) => MESES[+m.slice(5) - 1] + "/" + m.slice(2, 4);
+    const faltam = H.filter((h) => !h.batidas);
+    const painel = (titulo, sub, campo, fmt, semDado) => {
+      const max = Math.max(1, ...H.map((h) => h[campo] || 0));
+      return `<div class="painel"><h3>${esc(titulo)}</h3><p>${esc(sub)}</p>
+        <div class="dias" role="group" aria-label="${esc(titulo)} nos últimos 6 meses">${H.map((h) => { const sem = semDado(h), v = h[campo] || 0;
+          return `<button type="button" data-mes="${h.mes}" class="${h.mes === S.mes ? "on" : ""}${sem ? " vazio" : ""}" title="${nomeMes(h.mes)}: ${sem ? "sem dados carregados" : fmt(v)} · toque para abrir o mês" aria-label="${nomeMes(h.mes)}: ${sem ? "sem dados" : fmt(v)}">
+            <span class="n">${sem ? "–" : fmt(v)}</span><span class="b" style="height:${sem ? 0 : Math.round(v / max * 100)}%"></span></button>`; }).join("")}</div>
+        <div class="dias-x">${H.map((h) => `<span class="${h.mes === S.mes ? "on" : ""}">${nomeMes(h.mes)}</span>`).join("")}</div></div>`;
+    };
+    const semBat = (h) => !h.batidas, semTot = (h) => !h.com_totais;
+    return `<details class="dobra" id="histDet" ${S.histAberto ? "open" : ""}><summary>Últimos 6 meses <small>(até ${nomeMes(S.mes)} · toque num mês para abrir)</small></summary>
+      <div class="hist">
+        ${painel("Batidas ímpares", "dias com marcação faltando", "impares", (v) => fmtInt(v), semBat)}
+        ${painel("Hora extra no mês", "horas, total dos funcionários", "he_min", (v) => fmtInt(Math.round(v / 60)) + "h", semTot)}
+        ${painel("Interjornada", "descansos menores que 11h", "inter", (v) => fmtInt(v), semBat)}
+        ${painel("Intrajornada", "dias sem o intervalo mínimo", "intra", (v) => fmtInt(v), semBat)}
+      </div>
+      ${faltam.length ? `<p class="nota">${faltam.length === 1 ? "O mês" : "Os meses"} ${faltam.map((h) => nomeMes(h.mes)).join(", ")} ainda não ${faltam.length === 1 ? "foi carregado" : "foram carregados"} do Ahgora.${GESTOR ? ` <button class="btn ghost sm" id="btnHist" ${S.carregandoHist ? "disabled" : ""}>${S.carregandoHist ? `Carregando ${nomeMes(S.carregandoHist)}…` : "Carregar agora"}</button>` : ""}</p>` : ""}
+      <p class="nota">Mesmas regras dos cartões e da aba Alertas legais, sem os filtros de departamento e funcionário. Interjornada e intrajornada contam só funcionários hoje ativos.</p>
+    </details>`;
   }
 
   function abaDia(c) {
@@ -902,6 +964,7 @@
           <button type="button" data-kpi="legal" class="kpi ${c.legal.graves ? "bad" : "ok"}${S.kpi === "legal" ? " sel" : ""}"><div class="l">Alertas legais no mês</div><div class="v">${fmtInt(c.legal.graves)}</div><div class="s">${c.legal.cont.inter} interjornada · ${c.legal.cont.intra} intrajornada · ${c.legal.cont.extra} acima de 2h extras${c.legal.cont.tol ? " · mais " + fmtInt(c.legal.cont.tol) + " dias fora da tolerância" : ""}</div></button>
           <button type="button" data-kpi="ocorr" class="kpi ${c.ocorr.length ? "warn" : "ok"}${S.kpi === "ocorr" ? " sel" : ""}"><div class="l">Faltas e atrasos</div><div class="v">${fmtInt(c.ocorr.length)}</div><div class="s">funcionário(s) com ocorrência</div></button>
         </div>
+        ${GESTOR || (S.hist || []).some((h) => h.batidas) ? historico() : ""}
         <div class="abas principal" role="tablist" id="abasP">
           ${[["dia", "Quem bateu e quem não bateu", ""], ["batidas", "Dia e hora das batidas", c.doDia.length], ["func", "Ponto diário por funcionário", ""], ["horas", "Horas trabalhadas", ""], ["impares", "Batidas ímpares", c.diasImpares], ["he", "Hora extra", c.excesso.length ? c.excesso.length + " em excesso" : c.comHE.length], ["neg", "Horas negativas", c.negativos.length], ["ocorr", "Faltas e atrasos", c.ocorr.length], ["legal", "Alertas legais", c.legal.graves], ...(GESTOR ? [["end", "Endereços", S.enderecos.length || ""], ["cfg", ADMIN ? "Vínculos e alertas" : "Alertas", ""]] : [])]
             .map(([k, n, q]) => `<button type="button" role="tab" aria-selected="${S.aba === k}" data-aba="${k}" class="${S.aba === k ? "on" : ""}">${n}${q !== "" ? ` <em>(${q})</em>` : ""}</button>`).join("")}
@@ -917,6 +980,7 @@
     on("btnSync", "onclick", () => sincronizar(mesAtual ? "rapido" : "completo"));
     on("btnSync2", "onclick", () => sincronizar("completo"));
     on("btnMes", "onclick", () => sincronizar("completo"));
+    on("btnHist", "onclick", carregarMesesFaltando);
     on("fFunc", "onchange", (e) => { S.funcSel = e.target.value; render(); });
     root.querySelectorAll("[data-legal]").forEach((b) => b.onclick = () => { S.legalTipo = b.dataset.legal; render(); });
     on("lSoDia", "onclick", () => { S.legalSoDia = !S.legalSoDia; render(); });
@@ -977,6 +1041,8 @@
     on("fQ", "oninput", (e) => { S.q = e.target.value; render(); });
     on("fLim", "onchange", (e) => { S.limiteHE = Math.max(0, Number(e.target.value) || 0); LS.set("mix.ponto.limiteHE", String(S.limiteHE)); render(); });
     root.querySelectorAll("[data-dia]").forEach((b) => b.onclick = () => { S.dia = b.dataset.dia; render(); });
+    root.querySelectorAll("[data-mes]").forEach((b) => b.onclick = () => { if (b.dataset.mes !== S.mes) { S.mes = b.dataset.mes; carregar(); } });
+    const hd = el("histDet"); if (hd) hd.ontoggle = () => { S.histAberto = hd.open; LS.set("mix.ponto.hist", hd.open ? "1" : "0"); };
     root.querySelectorAll("[data-aba]").forEach((b) => b.onclick = () => { S.aba = b.dataset.aba; S.kpi = ""; S.heSoExcesso = false; render(); });
     // Cartões: abrem o detalhe correspondente e rolam a tela até ele.
     const DESTINO = { func: ["func", "secFunc"], bateu: ["dia", "secBateu"], nao: ["dia", "secNao"], batidas: ["batidas", "secBatidas"], impares: ["impares", "secImpares"],

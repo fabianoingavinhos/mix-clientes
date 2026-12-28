@@ -291,6 +291,68 @@ create policy ponto_jornadas_gestor on public.ponto_jornadas for all to authenti
   using ((select public.ponto_gestor())) with check ((select public.ponto_gestor()));
 
 -- ------------------------------------------------------------
+-- INDICADORES DOS ÚLTIMOS MESES (gráfico da tela)
+-- Mesma regra da tela: batida ímpar = dia com número ímpar de marcações (sem contar hoje);
+-- interjornada = menos de 11h entre a saída de um dia e a entrada do seguinte;
+-- intrajornada = mais de 6h trabalhadas com intervalo menor que o mínimo (ou sem intervalo).
+-- Interjornada e intrajornada só de funcionários ativos; turno que vira a noite fica de fora.
+-- ------------------------------------------------------------
+create or replace function public.ponto_indicadores(p_fim date default null, p_meses integer default 6, p_min_intervalo integer default 60)
+returns jsonb
+language sql stable security definer set search_path = public
+as $$
+  with par as (
+    select date_trunc('month', coalesce(p_fim, (now() at time zone 'America/Recife')::date))::date as m_fim,
+           (now() at time zone 'America/Recife')::date as hoje,
+           greatest(1, least(coalesce(p_meses, 6), 12)) as n,
+           (select public.ponto_gestor()) as gestor
+  ),
+  meses as (select (par.m_fim - make_interval(months => g))::date as mes from par cross join lateral generate_series(0, par.n - 1) g),
+  d as (
+    select b.pis, b.data, date_trunc('month', b.data)::date as mes, count(*)::integer as n,
+           array_agg((extract(epoch from b.hora) / 60)::integer order by b.hora) as m
+    from public.ponto_batidas b cross join par
+    where b.data >= (select min(mes) from meses) and b.data < (par.m_fim + interval '1 month')
+      and (par.gestor or b.pis in (select public.ponto_pis_visiveis()))
+    group by b.pis, b.data
+  ),
+  x as (
+    select d.*, (d.m[1] < 240) as noturno, (d.pis in (select f.pis from public.ponto_funcionarios f where f.ativo)) as ativo,
+           lag(d.data) over w as d_ant, lag(d.m[d.n]) over w as ult_ant, lag(d.m[1] < 240) over w as not_ant
+    from d window w as (partition by d.pis, d.mes order by d.data)
+  ),
+  y as (
+    select x.*,
+      (select coalesce(sum(x.m[2 * i] - x.m[2 * i - 1]), 0) from generate_series(1, x.n / 2) i) as trab,
+      (select coalesce(max(x.m[2 * i + 1] - x.m[2 * i]), 0) from generate_series(1, x.n / 2 - 1) i) as intervalo
+    from x
+  ),
+  ind as (
+    select y.mes,
+      count(*)::integer as dias_pessoa, sum(y.n)::integer as batidas,
+      count(*) filter (where y.n % 2 = 1 and y.data <> par.hoje)::integer as impares,
+      count(*) filter (where y.ativo and not y.noturno and y.d_ant = y.data - 1 and not y.not_ant and 1440 - y.ult_ant + y.m[1] < 660)::integer as inter,
+      count(*) filter (where y.ativo and not y.noturno and y.data <> par.hoje and y.n % 2 = 0 and y.trab > 360 and y.intervalo < greatest(15, coalesce(p_min_intervalo, 60)) - 5)::integer as intra
+    from y cross join par group by y.mes
+  ),
+  he as (
+    select r.competencia as mes, count(distinct r.matricula)::integer as com_totais,
+      coalesce(sum(case when r.nome ~* '^hora extra' and r.nome !~* '\(dias\)' and r.valor ~ '^\s*\d+:\d{2}\s*$'
+        then split_part(btrim(r.valor), ':', 1)::integer * 60 + split_part(btrim(r.valor), ':', 2)::integer else 0 end), 0)::integer as he_min
+    from public.ponto_resultados r cross join par
+    where r.competencia in (select mes from meses)
+      and r.matricula in (select f.matricula from public.ponto_funcionarios f where f.ativo and (par.gestor or f.pis in (select public.ponto_pis_visiveis())))
+    group by r.competencia
+  )
+  select coalesce(jsonb_agg(jsonb_build_object('mes', to_char(ms.mes, 'YYYY-MM'),
+           'batidas', coalesce(i.batidas, 0), 'impares', coalesce(i.impares, 0), 'inter', coalesce(i.inter, 0), 'intra', coalesce(i.intra, 0),
+           'he_min', coalesce(h.he_min, 0), 'com_totais', coalesce(h.com_totais, 0)) order by ms.mes), '[]'::jsonb)
+  from meses ms left join ind i on i.mes = ms.mes left join he h on h.mes = ms.mes;
+$$;
+revoke all on function public.ponto_indicadores(date, integer, integer) from public, anon;
+grant execute on function public.ponto_indicadores(date, integer, integer) to authenticated;
+
+-- ------------------------------------------------------------
 -- REGISTRO DE ACESSO À TELA DE PONTO (Administração → Uso)
 -- ------------------------------------------------------------
 alter table public.acessos drop constraint if exists acessos_tipo_check;
