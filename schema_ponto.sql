@@ -9,7 +9,11 @@
 --    webservice SOAP do Ahgora com a chave guardada como SEGREDO do Supabase
 --    (AHGORA_SOAP_KEY) e grava nestas tabelas. A chave NUNCA vai para o site
 --    nem para o repositório. A tela ponto.html só lê estas tabelas.
---    Somente o administrador enxerga os dados (RLS).
+--    Quem enxerga o quê (RLS): o administrador vê todos; cada usuário vê o próprio
+--    ponto (profiles.ponto_matricula liga o usuário ao cadastro do Ahgora); o
+--    supervisor vê também o ponto dos vendedores da sua equipe.
+--    Alertas: a função ponto_gerar_alertas() avisa quem não bateu o ponto depois
+--    do horário habitual de entrada (funcionário, supervisor e administradores).
 -- ============================================================
 
 create table if not exists public.ponto_funcionarios (
@@ -55,31 +59,287 @@ create table if not exists public.ponto_sync (
 );
 insert into public.ponto_sync (id) values (1) on conflict (id) do nothing;
 
+alter table public.ponto_sync add column if not exists ultimo_completo timestamptz;
+
+-- Liga o usuário do app ao cadastro do Ahgora (matrícula).
+alter table public.profiles add column if not exists ponto_matricula text;
+create index if not exists profiles_ponto_matricula_idx on public.profiles (ponto_matricula);
+
+-- Escala de cada funcionário por dia (o Ahgora informa a escala e a jornada, não o horário).
+create table if not exists public.ponto_escala (
+  matricula      text not null,
+  data           date not null,
+  escala         text,
+  jornada        text,
+  atualizado_em  timestamptz not null default now(),
+  primary key (matricula, data)
+);
+create index if not exists ponto_escala_data_idx on public.ponto_escala (data);
+
+-- Afastamentos (férias, atestado, dispensa de marcação...): quem está afastado não gera alerta.
+create table if not exists public.ponto_afastamentos (
+  cod            text primary key,
+  matricula      text not null,
+  motivo         text,
+  inicio         date not null,
+  fim            date not null,
+  atualizado_em  timestamptz not null default now()
+);
+create index if not exists ponto_afastamentos_mat_idx on public.ponto_afastamentos (matricula, inicio, fim);
+
+-- Alertas já enviados (um por funcionário por dia).
+create table if not exists public.ponto_alertas (
+  pis               text not null,
+  data              date not null,
+  entrada_prevista  time,
+  criado_em         timestamptz not null default now(),
+  primary key (pis, data)
+);
+
+-- Configuração dos alertas (uma linha). cron_token é gerado pelo próprio banco e
+-- autentica as chamadas do agendador à Edge Function.
+create table if not exists public.ponto_config (
+  id              integer primary key default 1 check (id = 1),
+  alertas_ativos  boolean not null default true,
+  tolerancia_min  integer not null default 15 check (tolerancia_min between 0 and 240),
+  cron_token      text not null default gen_random_uuid()::text
+);
+insert into public.ponto_config (id) values (1) on conflict (id) do nothing;
+
+-- ------------------------------------------------------------
+-- QUEM VÊ O QUÊ
+-- ------------------------------------------------------------
+create or replace function public.ponto_matriculas_visiveis()
+returns setof text
+language sql stable security definer set search_path = public
+as $$
+  with eu as (select p.role, p.cod_supervisor, p.ponto_matricula from public.profiles p where p.id = auth.uid())
+  select eu.ponto_matricula from eu where eu.ponto_matricula is not null
+  union
+  select p.ponto_matricula
+  from public.profiles p, eu
+  where eu.role = 'supervisor' and p.role = 'vendedor' and p.ponto_matricula is not null
+    and p.cod_vendedor in (select c.cod_vendedor from public.clientes c where c.cod_supervisor = eu.cod_supervisor and c.cod_vendedor is not null);
+$$;
+
+create or replace function public.ponto_pis_visiveis()
+returns setof text
+language sql stable security definer set search_path = public
+as $$
+  select f.pis from public.ponto_funcionarios f where f.matricula in (select public.ponto_matriculas_visiveis());
+$$;
+grant execute on function public.ponto_matriculas_visiveis() to authenticated;
+grant execute on function public.ponto_pis_visiveis() to authenticated;
+
 alter table public.ponto_funcionarios enable row level security;
 alter table public.ponto_batidas      enable row level security;
 alter table public.ponto_resultados   enable row level security;
 alter table public.ponto_sync         enable row level security;
+alter table public.ponto_escala       enable row level security;
+alter table public.ponto_afastamentos enable row level security;
+alter table public.ponto_alertas      enable row level security;
+alter table public.ponto_config       enable row level security;
 
--- Leitura só para o administrador. Não há política de escrita: quem grava é a
--- Edge Function, com a chave service_role (que ignora o RLS).
+-- Não há política de escrita nas tabelas de dados: quem grava é a Edge Function,
+-- com a chave service_role (que ignora o RLS).
 drop policy if exists ponto_funcionarios_admin on public.ponto_funcionarios;
-create policy ponto_funcionarios_admin on public.ponto_funcionarios for select using (public.is_admin());
+drop policy if exists ponto_funcionarios_ver on public.ponto_funcionarios;
+create policy ponto_funcionarios_ver on public.ponto_funcionarios for select to authenticated
+  using (public.is_admin() or matricula in (select public.ponto_matriculas_visiveis()));
 drop policy if exists ponto_batidas_admin on public.ponto_batidas;
-create policy ponto_batidas_admin on public.ponto_batidas for select using (public.is_admin());
+drop policy if exists ponto_batidas_ver on public.ponto_batidas;
+create policy ponto_batidas_ver on public.ponto_batidas for select to authenticated
+  using (public.is_admin() or pis in (select public.ponto_pis_visiveis()));
 drop policy if exists ponto_resultados_admin on public.ponto_resultados;
-create policy ponto_resultados_admin on public.ponto_resultados for select using (public.is_admin());
+drop policy if exists ponto_resultados_ver on public.ponto_resultados;
+create policy ponto_resultados_ver on public.ponto_resultados for select to authenticated
+  using (public.is_admin() or matricula in (select public.ponto_matriculas_visiveis()));
 drop policy if exists ponto_sync_admin on public.ponto_sync;
-create policy ponto_sync_admin on public.ponto_sync for select using (public.is_admin());
+drop policy if exists ponto_sync_ver on public.ponto_sync;
+create policy ponto_sync_ver on public.ponto_sync for select to authenticated using (true);
+drop policy if exists ponto_escala_admin on public.ponto_escala;
+create policy ponto_escala_admin on public.ponto_escala for select to authenticated using (public.is_admin());
+drop policy if exists ponto_afastamentos_admin on public.ponto_afastamentos;
+create policy ponto_afastamentos_admin on public.ponto_afastamentos for select to authenticated using (public.is_admin());
+drop policy if exists ponto_alertas_admin on public.ponto_alertas;
+create policy ponto_alertas_admin on public.ponto_alertas for select to authenticated using (public.is_admin());
+
+-- A configuração (com o cron_token) não é lida direto pela tela: só pelas funções abaixo.
+create or replace function public.ponto_config_ler()
+returns table (alertas_ativos boolean, tolerancia_min integer)
+language sql stable security definer set search_path = public
+as $$
+  select c.alertas_ativos, c.tolerancia_min from public.ponto_config c where c.id = 1 and public.is_admin();
+$$;
+create or replace function public.ponto_config_gravar(p_alertas_ativos boolean, p_tolerancia_min integer)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+begin
+  if not public.is_admin() then raise exception 'Acesso negado'; end if;
+  update public.ponto_config set alertas_ativos = p_alertas_ativos, tolerancia_min = greatest(0, least(240, p_tolerancia_min)) where id = 1;
+end $$;
+-- Vínculo usuário do app <-> matrícula do Ahgora (só o administrador).
+create or replace function public.ponto_vincular(p_user uuid, p_matricula text)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+begin
+  if not public.is_admin() then raise exception 'Acesso negado'; end if;
+  update public.profiles set ponto_matricula = nullif(trim(p_matricula), '') where id = p_user;
+end $$;
+grant execute on function public.ponto_config_ler() to authenticated;
+grant execute on function public.ponto_config_gravar(boolean, integer) to authenticated;
+grant execute on function public.ponto_vincular(uuid, text) to authenticated;
 
 -- ------------------------------------------------------------
--- OPCIONAL: atualização automática (a cada 15 min, das 6h às 20h, horário de Recife)
--- Requer as extensões pg_cron e pg_net (Database > Extensions) e o segredo
--- PONTO_CRON_SECRET cadastrado na função. Troque <PROJETO> e <SEGREDO> e execute:
+-- ALERTA DE QUEM NÃO BATEU O PONTO
 --
--- select cron.schedule('ponto-sync', '*/15 9-23 * * *', $$
---   select net.http_post(
---     url := 'https://<PROJETO>.supabase.co/functions/v1/ponto-sync',
---     headers := jsonb_build_object('Content-Type', 'application/json', 'x-cron-secret', '<SEGREDO>'),
---     body := '{}'::jsonb);
--- $$);
+-- O Ahgora informa a escala e a jornada de cada dia, mas não o horário de entrada.
+-- O horário habitual de cada jornada é a mediana da primeira batida dos últimos 45
+-- dias. Jornadas em que menos de 60% das pessoas batem ponto são tratadas como folga
+-- (domingo, por exemplo). Jornadas que começam antes das 4h (turno noturno, que
+-- atravessa a meia-noite) ficam fora do alerta.
 -- ------------------------------------------------------------
+create or replace function public.ponto_previstos(p_data date, p_agora time, p_tolerancia integer)
+returns table (pis text, matricula text, nome text, departamento text, entrada_prevista time, bateu boolean)
+language sql stable security definer set search_path = public
+as $$
+  with primeira as (
+    select b.pis, b.data, min(b.hora) as h
+    from public.ponto_batidas b
+    where b.data >= p_data - 45 and b.data < p_data
+    group by b.pis, b.data
+  ),
+  hist as (
+    select e.escala, e.jornada, p.h
+    from public.ponto_escala e
+    join public.ponto_funcionarios f on f.matricula = e.matricula and f.ativo
+    left join primeira p on p.pis = f.pis and p.data = e.data
+    where e.data >= p_data - 45 and e.data < p_data and e.escala is not null
+      and not exists (select 1 from public.ponto_afastamentos a where a.matricula = e.matricula and e.data between a.inicio and a.fim)
+  ),
+  jornadas as (
+    select h.escala, h.jornada, count(*) as dias, count(h.h) as com_batida,
+           (percentile_cont(0.5) within group (order by extract(epoch from h.h)))::integer as mediana_s
+    from hist h
+    group by h.escala, h.jornada
+  )
+  select f.pis, f.matricula, f.nome, f.departamento,
+         (time '00:00' + make_interval(secs => j.mediana_s)) as entrada_prevista,
+         exists (select 1 from public.ponto_batidas b where b.pis = f.pis and b.data = p_data) as bateu
+  from public.ponto_escala e
+  join public.ponto_funcionarios f on f.matricula = e.matricula and f.ativo
+  join jornadas j on j.escala is not distinct from e.escala and j.jornada is not distinct from e.jornada
+  where e.data = p_data and e.escala is not null
+    and j.dias >= 5 and j.com_batida >= 0.6 * j.dias
+    and j.mediana_s >= 4 * 3600
+    and j.mediana_s + p_tolerancia * 60 <= extract(epoch from p_agora)
+    and not exists (select 1 from public.ponto_afastamentos a where a.matricula = f.matricula and p_data between a.inicio and a.fim);
+$$;
+
+create or replace function public.ponto_gerar_alertas(p_data date default null, p_agora time default null)
+returns integer
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_data   date := coalesce(p_data, (now() at time zone 'America/Recife')::date);
+  v_agora  time := coalesce(p_agora, (now() at time zone 'America/Recife')::time);
+  v_ativos boolean;
+  v_tol    integer;
+  v_prev   integer;
+  v_falta  integer;
+  v_n      integer;
+  v_nomes  text;
+  v_link   text := 'app.html#pg/ponto.html';
+begin
+  select c.alertas_ativos, c.tolerancia_min into v_ativos, v_tol from public.ponto_config c where c.id = 1;
+  if not coalesce(v_ativos, true) then return 0; end if;
+  v_tol := coalesce(v_tol, 15);
+
+  select count(*), count(*) filter (where not p.bateu) into v_prev, v_falta
+  from public.ponto_previstos(v_data, v_agora, v_tol) p;
+  -- Se mais da metade de quem já deveria ter entrado está sem batida, é feriado ou
+  -- falha na leitura do relógio: não avisa ninguém nesta rodada.
+  if v_prev >= 10 and v_falta > v_prev / 2.0 then return 0; end if;
+
+  with novos as (
+    insert into public.ponto_alertas (pis, data, entrada_prevista)
+    select p.pis, v_data, p.entrada_prevista
+    from public.ponto_previstos(v_data, v_agora, v_tol) p
+    where not p.bateu
+    on conflict (pis, data) do nothing
+    returning pis, entrada_prevista
+  ),
+  det as (
+    select n.pis, n.entrada_prevista, f.matricula, f.nome
+    from novos n join public.ponto_funcionarios f on f.pis = n.pis
+  ),
+  proprio as (
+    insert into public.notificacoes (user_id, tipo, titulo, corpo, link, chave)
+    select pr.id, 'ponto', 'Você ainda não bateu o ponto hoje',
+           'Sua entrada costuma ser às ' || to_char(d.entrada_prevista, 'HH24:MI') || '. Registre o ponto ou avise o seu gestor.',
+           v_link, 'ponto:' || v_data || ':' || d.pis
+    from det d join public.profiles pr on pr.ponto_matricula = d.matricula
+    on conflict (user_id, chave) do nothing
+    returning 1
+  ),
+  superior as (
+    insert into public.notificacoes (user_id, tipo, titulo, corpo, link, chave)
+    select distinct s.id, 'ponto', d.nome || ' ainda não bateu o ponto',
+           'Entrada habitual às ' || to_char(d.entrada_prevista, 'HH24:MI') || '.',
+           v_link, 'ponto:' || v_data || ':' || d.pis
+    from det d
+    join public.profiles pr on pr.ponto_matricula = d.matricula and pr.role = 'vendedor' and pr.cod_vendedor is not null
+    join (select distinct c.cod_vendedor, c.cod_supervisor from public.clientes c
+          where c.cod_vendedor is not null and c.cod_supervisor is not null) c on c.cod_vendedor = pr.cod_vendedor
+    join public.profiles s on s.role = 'supervisor' and s.cod_supervisor = c.cod_supervisor and s.id <> pr.id
+    on conflict (user_id, chave) do nothing
+    returning 1
+  )
+  select count(*), string_agg(d.nome, ', ' order by d.nome) into v_n, v_nomes from det d;
+
+  if coalesce(v_n, 0) = 0 then return 0; end if;
+
+  -- Administradores: um aviso por rodada, com os nomes.
+  insert into public.notificacoes (user_id, tipo, titulo, corpo, link, chave)
+  select a.id, 'ponto', v_n || ' funcionário(s) sem batida de ponto', v_nomes, v_link,
+         'ponto:' || v_data || ':adm:' || to_char(v_agora, 'HH24MI')
+  from public.profiles a where a.role = 'admin'
+  on conflict (user_id, chave) do nothing;
+
+  return v_n;
+end $$;
+revoke all on function public.ponto_previstos(date, time, integer) from public, anon, authenticated;
+revoke all on function public.ponto_gerar_alertas(date, time) from public, anon, authenticated;
+grant execute on function public.ponto_previstos(date, time, integer) to service_role;
+grant execute on function public.ponto_gerar_alertas(date, time) to service_role;
+
+-- ------------------------------------------------------------
+-- ATUALIZAÇÃO AUTOMÁTICA (pg_cron + pg_net), das 5h às 21h de Recife:
+--   a cada 10 min: batidas de hoje + alertas          (modo "rapido")
+--   a cada hora:   mês inteiro, totais e afastamentos (modo "completo")
+--   a cada 10 min: escala do mês, aos poucos          (modo "escala"; não faz nada se já estiver em dia)
+-- ------------------------------------------------------------
+do $$
+declare
+  v_url text := 'https://izyvhrjzoacaizlecdkl.supabase.co/functions/v1/ponto-sync';
+  v_cmd text := $c$
+    select net.http_post(
+      url := %L,
+      headers := jsonb_build_object('Content-Type', 'application/json',
+                                    'x-cron-secret', (select cron_token from public.ponto_config where id = 1)),
+      body := %L::jsonb,
+      timeout_milliseconds := 300000);
+  $c$;
+begin
+  create extension if not exists pg_net;
+  create extension if not exists pg_cron;
+  perform cron.schedule('ponto-rapido',   '*/10 8-23 * * *',   format(v_cmd, v_url, '{"modo":"rapido"}'));
+  perform cron.schedule('ponto-completo', '7 8-23 * * *',      format(v_cmd, v_url, '{"modo":"completo"}'));
+  perform cron.schedule('ponto-escala',   '3-59/10 * * * *',   format(v_cmd, v_url, '{"modo":"escala"}'));
+exception when others then
+  raise notice 'Agendamento automático não criado (%). Ative pg_cron e pg_net em Database > Extensions e execute de novo.', sqlerrm;
+end $$;
+
+select 'ponto: tabelas, permissões, alertas e agendamento criados' as resultado;

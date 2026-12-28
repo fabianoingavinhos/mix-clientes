@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mix Clientes — Controle de ponto</title>
+<title>Mix Clientes — Ponto</title>
 <link rel="stylesheet" href="style.css">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
 <script src="config.js"></script>
@@ -50,8 +50,9 @@
 <script>
 (async () => {
   const { sb, fmtInt, esc, el } = Mix;
-  const ctx = await Mix.requireAuth({ adminOnly: true });
+  const ctx = await Mix.requireAuth();
   const p = ctx.profile;
+  const ADMIN = p.role === "admin";
   const root = el("root");
 
   // ---------------------------------------------------------------- utilidades
@@ -64,20 +65,24 @@
   const minutos = (v) => { const m = /^\s*(-)?(\d+):(\d{2})\s*$/.exec(v == null ? "" : String(v)); return m ? (m[1] ? -1 : 1) * (+m[2] * 60 + +m[3]) : null; };
   const fmtH = (min) => min == null ? "—" : (min < 0 ? "-" : "") + p2(Math.floor(Math.abs(min) / 60)) + ":" + p2(Math.abs(min) % 60);
   const LS = { get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : v; } catch (_) { return d; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (_) {} } };
-  async function tudo(montar) { // o Supabase devolve no máximo 1000 linhas por consulta
-    const out = [];
-    for (let de = 0; ; de += 1000) {
-      const { data, error } = await montar().range(de, de + 999);
-      if (error) throw error;
-      out.push(...data);
-      if (data.length < 1000) return out;
-    }
+  // O Supabase devolve no máximo 1000 linhas por consulta: a primeira página traz o total
+  // e as demais são buscadas todas ao mesmo tempo.
+  async function tudo(tabela, colunas, filtrar) {
+    const pagina = (de, opt) => filtrar(sb.from(tabela).select(colunas, opt)).range(de, de + 999);
+    const { data, error, count } = await pagina(0, { count: "exact" });
+    if (error) throw error;
+    const resto = [];
+    for (let de = 1000; de < (count || 0); de += 1000) resto.push(pagina(de));
+    const out = [...data];
+    for (const r of await Promise.all(resto)) { if (r.error) throw r.error; out.push(...r.data); }
+    return out;
   }
 
   // ---------------------------------------------------------------- estado
   const hoje = hojeRecife();
   const S = {
-    mes: hoje.slice(0, 7), dia: hoje, dep: "", q: "", aba: "dia",
+    mes: hoje.slice(0, 7), dia: hoje, dep: "", q: "", aba: ADMIN ? "dia" : "func", funcSel: p.ponto_matricula || "",
+    usuarios: [], cfg: null,
     limiteHE: Math.max(0, Number(LS.get("mix.ponto.limiteHE", "20")) || 0),
     func: [], bat: [], res: new Map(), sync: null, erro: "", carregando: true, sincronizando: false
   };
@@ -88,11 +93,16 @@
       const [ano, mes] = S.mes.split("-").map(Number);
       const ini = S.mes + "-01", fim = S.mes + "-" + p2(new Date(ano, mes, 0).getDate());
       const [func, bat, res, sync] = await Promise.all([
-        tudo(() => sb.from("ponto_funcionarios").select("pis,matricula,nome,departamento,cargo,demissao,ativo").order("nome").order("pis")),
-        tudo(() => sb.from("ponto_batidas").select("pis,data,hora").gte("data", ini).lte("data", fim).order("data").order("hora").order("pis")),
-        tudo(() => sb.from("ponto_resultados").select("matricula,nome,valor").eq("competencia", ini).order("matricula").order("nome")),
+        tudo("ponto_funcionarios", "pis,matricula,nome,departamento,cargo,demissao,ativo", (q) => q.order("nome").order("pis")),
+        tudo("ponto_batidas", "pis,data,hora", (q) => q.gte("data", ini).lte("data", fim).order("data").order("hora").order("pis")),
+        tudo("ponto_resultados", "matricula,nome,valor", (q) => q.eq("competencia", ini).order("matricula").order("nome")),
         sb.from("ponto_sync").select("*").eq("id", 1).maybeSingle()
       ]);
+      if (ADMIN) {
+        const [us, cf] = await Promise.all([sb.from("profiles").select("id,login,nome,role,ponto_matricula").order("nome"), sb.rpc("ponto_config_ler")]);
+        if (!us.error) S.usuarios = us.data || [];
+        if (!cf.error) S.cfg = (cf.data || [])[0] || null;
+      }
       S.func = func; S.bat = bat.map((b) => ({ pis: b.pis, data: b.data, hora: String(b.hora).slice(0, 5) }));
       S.res = new Map();
       for (const r of res) { if (!S.res.has(r.matricula)) S.res.set(r.matricula, {}); S.res.get(r.matricula)[r.nome] = r.valor; }
@@ -107,13 +117,13 @@
     S.carregando = false; render();
   }
 
-  async function sincronizar() {
+  async function sincronizar(modo) {
     if (S.sincronizando) return;
-    S.sincronizando = true; render();
+    S.sincronizando = modo; render();
     const [ano, mes] = S.mes.split("-").map(Number);
     let aviso = "";
     try {
-      const { data, error } = await sb.functions.invoke("ponto-sync", { body: { mes, ano } });
+      const { data, error } = await sb.functions.invoke("ponto-sync", { body: { modo, mes, ano } });
       if (error) {
         let det = error.message || String(error);
         try { const j = await error.context.json(); if (j && j.erro) det = j.erro; } catch (_) {}
@@ -185,7 +195,7 @@
     return { ativos, bat, porDia, diasImpares, doDia, bateram, ativosQueBateram, naoBateram, linhas, porMat, nomesHE: [...nomesHE].sort(),
       comHE, excesso, negativos, saldoNeg, ocorr, quem,
       heTotal: comHE.reduce((s, l) => s + l.heTotal, 0), saldoNegTotal: saldoNeg.reduce((s, l) => s + l.saldo, 0),
-      temTotais: S.res.size > 0 };
+      temTotais: S.res.size > 0, pessoaDia };
   }
 
   // ---------------------------------------------------------------- telas
@@ -242,12 +252,78 @@
       ${tabela([["Funcionário"], ["Departamento"], ["Faltas", "num"], ["Atrasos", "num"], ["DSR descontado", "num"]], l, c.temTotais ? "Nenhuma falta ou atraso apurado neste mês." : "Sem totais apurados para este mês.")}`;
   }
 
+  // Ponto diário de um funcionário: uma linha por dia do mês.
+  function abaFunc(c) {
+    const lista = c.ativos;
+    if (!lista.length) return `<div class="msg info">Nenhum funcionário encontrado com esse filtro.</div>`;
+    const f = lista.find((x) => x.matricula === S.funcSel) || lista[0];
+    const l = c.porMat.get(f.pis) || {};
+    const r = S.res.get(f.matricula) || {};
+    const [ano, mes] = S.mes.split("-").map(Number), n = new Date(ano, mes, 0).getDate();
+    let comBatida = 0, impares = 0;
+    const linhas = Array.from({ length: n }, (_, i) => S.mes + "-" + p2(i + 1)).map((d) => {
+      const hs = c.pessoaDia.get(f.pis + "|" + d) || [], ds = diaSemana(d), futuro = d > hoje;
+      if (hs.length) comBatida++;
+      if (hs.length % 2 && d !== hoje) impares++;
+      const sit = futuro ? "" : !hs.length ? (ds === 0 ? `<span class="badge gray">sem batida</span>` : `<span class="badge bad">sem batida</span>`)
+        : hs.length % 2 ? `<span class="badge warn">${d === hoje ? "em jornada" : "ímpar"}</span>` : `<span class="badge ok">ok</span>`;
+      return `<tr${d === hoje ? ` style="background:var(--brand-soft)"` : ""}><td data-l="Dia" class="horas">${dataBR(d)}</td><td data-l="Dia da semana">${DIAS[ds]}</td>
+        <td data-l="Batidas" class="horas">${hs.length ? hs.map(esc).join(" · ") : "—"}</td><td data-l="Qtd." class="num">${hs.length || ""}</td><td data-l="Situação">${sit}</td></tr>`;
+    });
+    const v = (re) => { for (const k in r) if (re.test(k) && !/\(dias\)/i.test(k)) return r[k]; return null; };
+    return `<h2 class="sec">Ponto diário${lista.length > 1 ? " por funcionário" : ""}</h2>
+      ${lista.length > 1 ? `<div class="pt-toolbar" style="margin-top:0"><label>Funcionário<select id="fFunc">${lista.map((x) => `<option value="${esc(x.matricula)}"${x.matricula === f.matricula ? " selected" : ""}>${esc(x.nome)}</option>`).join("")}</select></label></div>` : ""}
+      <p class="sub" style="margin:4px 0 0"><b>${esc(f.nome)}</b> · ${esc(f.departamento || "sem departamento")}${f.cargo ? " · " + esc(f.cargo) : ""}</p>
+      <div class="kpis">
+        <div class="kpi"><div class="l">Dias com batida</div><div class="v">${comBatida}</div><div class="s">em ${esc(S.mes.slice(5))}/${esc(S.mes.slice(0, 4))}</div></div>
+        <div class="kpi ${impares ? "warn" : "ok"}"><div class="l">Batidas ímpares</div><div class="v">${impares}</div><div class="s">dias com marcação faltando</div></div>
+        <div class="kpi"><div class="l">Horas trabalhadas</div><div class="v">${esc(v(/^horas trabalhadas$/i) || "—")}</div><div class="s">previstas: ${esc(v(/^horas previstas$/i) || "—")}</div></div>
+        <div class="kpi"><div class="l">Hora extra</div><div class="v">${l.heTotal ? fmtH(l.heTotal) : "—"}</div><div class="s">no mês</div></div>
+        <div class="kpi ${(l.saldo || 0) < 0 ? "bad" : ""}"><div class="l">Saldo do banco</div><div class="v">${fmtH(l.saldo ?? null)}</div><div class="s">banco no mês: ${fmtH(l.bancoMes ?? null)}</div></div>
+        <div class="kpi ${l.falta || l.atraso ? "warn" : ""}"><div class="l">Faltas e atrasos</div><div class="v">${esc(l.falta || "—")}</div><div class="s">atrasos: ${esc(l.atraso || "—")}</div></div>
+      </div>
+      ${tabela([["Dia"], ["Dia da semana"], ["Batidas"], ["Qtd.", "num"], ["Situação"]], linhas, "")}`;
+  }
+  // Administrador: liga cada usuário do app ao seu cadastro no Ahgora e ajusta os alertas.
+  const semAcento = (t) => String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim().toUpperCase();
+  function abaCfg() {
+    const ativos = S.func.filter((f) => f.ativo && f.matricula);
+    const usados = new Set(S.usuarios.map((u) => u.ponto_matricula).filter(Boolean));
+    const cfg = S.cfg || { alertas_ativos: true, tolerancia_min: 15 };
+    const l = S.usuarios.map((u) => `<tr><td data-l="Usuário">${esc(u.nome)}<br><small class="muted">${esc(u.login)}</small></td><td data-l="Perfil">${esc((Mix.ROLE_LABEL || {})[u.role] || u.role)}</td>
+      <td data-l="Cadastro no Ahgora"><select data-vinc="${esc(u.id)}" style="max-width:340px"><option value="">— sem vínculo —</option>${ativos.map((f) => `<option value="${esc(f.matricula)}"${f.matricula === u.ponto_matricula ? " selected" : ""}>${esc(f.nome)} (${esc(f.matricula)})</option>`).join("")}</select></td></tr>`);
+    const sugestoes = S.usuarios.filter((u) => !u.ponto_matricula).map((u) => [u, ativos.filter((f) => semAcento(f.nome) === semAcento(u.nome) && !usados.has(f.matricula))]).filter(([, fs]) => fs.length === 1);
+    return `<h2 class="sec">Alertas de quem não bateu o ponto</h2>
+      <div class="pt-toolbar" style="margin-top:0">
+        <label>Alertas<select id="cAtivo"><option value="1"${cfg.alertas_ativos ? " selected" : ""}>Ligados</option><option value="0"${cfg.alertas_ativos ? "" : " selected"}>Desligados</option></select></label>
+        <label>Tolerância após a entrada (min)<input type="number" id="cTol" min="0" max="240" step="5" value="${Number(cfg.tolerancia_min) || 0}"></label>
+        <button class="btn sm" id="cSalvar">Salvar</button>
+      </div>
+      <p class="nota">O aviso sai para o próprio funcionário, para o supervisor dele e para os administradores, na aba Avisos do app. O horário de entrada de cada jornada é calculado pela primeira batida dos últimos 45 dias, porque o Ahgora informa a escala mas não o horário. Folgas, férias, atestados e dispensa de marcação não geram aviso; o turno noturno fica fora do alerta.</p>
+      <h2 class="sec">Vínculo dos usuários do app com o cadastro do ponto <small>(${S.usuarios.filter((u) => u.ponto_matricula).length} de ${S.usuarios.length} vinculados)</small></h2>
+      ${sugestoes.length ? `<div class="msg info">${sugestoes.length} usuário(s) têm o mesmo nome de um funcionário do Ahgora. <button class="btn sm" id="cAuto">Vincular esses ${sugestoes.length}</button></div>` : ""}
+      ${tabela([["Usuário"], ["Perfil"], ["Cadastro no Ahgora"]], l, "Nenhum usuário.")}
+      <p class="nota">Cada usuário vê o próprio ponto; o supervisor vê também o dos vendedores da sua equipe que estiverem vinculados.</p>`;
+  }
+  async function vincular(pares) {
+    for (const [id, matricula] of pares) {
+      const { error } = await sb.rpc("ponto_vincular", { p_user: id, p_matricula: matricula || "" });
+      if (error) { S.erro = "Não foi possível gravar o vínculo: " + error.message; render(); return; }
+      const u = S.usuarios.find((x) => x.id === id); if (u) u.ponto_matricula = matricula || null;
+    }
+    S.erro = ""; render();
+    if (Mix.toast) Mix.toast(pares.length > 1 ? pares.length + " vínculos gravados" : "Vínculo gravado");
+  }
+
   function render() {
     const foco = document.activeElement && document.activeElement.id, pos = foco === "fQ" ? document.activeElement.selectionStart : null;
     const deps = [...new Set(S.func.filter((f) => f.ativo).map((f) => f.departamento || ""))].filter(Boolean).sort((a, b) => a.localeCompare(b, "pt"));
     const semDados = !S.carregando && !S.erro && !S.func.length;
-    const c = S.carregando || S.erro || semDados ? null : calcular();
-    const sync = S.sync && S.sync.ultimo_sync ? `Atualizado em ${new Date(S.sync.ultimo_sync).toLocaleString("pt-BR", { timeZone: "America/Recife", dateStyle: "short", timeStyle: "short" })}${S.sync.status === "erro" ? " (a última tentativa falhou)" : S.sync.status === "parcial" ? " (parcial)" : ""}` : "Ainda não atualizado";
+    const c = S.carregando || semDados || (S.erro && !S.func.length) ? null : calcular();
+    const simples = !ADMIN && S.func.filter((f) => f.ativo).length <= 1; // só o próprio ponto
+    const quando = (t) => new Date(t).toLocaleString("pt-BR", { timeZone: "America/Recife", dateStyle: "short", timeStyle: "short" });
+    const sync = S.sync && S.sync.ultimo_sync ? `Batidas atualizadas em ${quando(S.sync.ultimo_sync)}${S.sync.ultimo_completo ? " · totais do mês em " + quando(S.sync.ultimo_completo) : ""}${S.sync.status === "erro" ? " (a última tentativa falhou)" : ""}` : "Ainda não atualizado";
+    const mesAtual = S.mes === hoje.slice(0, 7);
     const pct = c && c.ativos.length ? Math.round(c.ativosQueBateram / c.ativos.length * 100) : 0;
     const ehHoje = S.dia === hoje;
 
@@ -256,23 +332,26 @@
       <div class="card card-pad">
         <div class="client-head">
           <div>
-            <h1>Controle de ponto</h1>
+            <h1>${ADMIN ? "Controle de ponto" : simples ? "Meu ponto" : "Ponto da equipe"}</h1>
             <p class="sub" style="margin:0">TOTVS RH Ponto (Ahgora) · <span class="muted">${esc(sync)}</span></p>
           </div>
-          <div class="row"><button class="btn sm" id="btnSync" ${S.sincronizando ? "disabled" : ""}>${S.sincronizando ? "Atualizando…" : "↻ Atualizar agora"}</button></div>
+          <div class="row">${ADMIN ? `<button class="btn sm" id="btnSync" ${S.sincronizando ? "disabled" : ""} title="${mesAtual ? "Busca as batidas de hoje (poucos segundos)" : "Busca o mês escolhido inteiro"}">${S.sincronizando ? (S.sincronizando === "completo" ? "Atualizando o mês… (até 1 min)" : "Atualizando…") : "↻ Atualizar agora"}</button>
+            ${mesAtual ? `<button class="btn ghost sm" id="btnSync2" ${S.sincronizando ? "disabled" : ""} title="Refaz o mês inteiro, os totais e os afastamentos. Leva cerca de 1 minuto e já roda sozinha a cada hora.">Atualizar o mês inteiro</button>` : ""}` : ""}</div>
         </div>
         <div class="pt-toolbar">
           <label>Mês<input type="month" id="fMes" value="${S.mes}"></label>
-          <label>Dia<input type="date" id="fDia" value="${S.dia}" min="${S.mes}-01" max="${S.mes}-31"></label>
-          <label>Departamento<select id="fDep"><option value="">Todos</option>${deps.map((d) => `<option${d === S.dep ? " selected" : ""}>${esc(d)}</option>`).join("")}</select></label>
+          ${simples ? "" : `<label>Dia<input type="date" id="fDia" value="${S.dia}" min="${S.mes}-01" max="${S.mes}-31"></label>`}
+          ${simples ? "" : `<label>Departamento<select id="fDep"><option value="">Todos</option>${deps.map((d) => `<option${d === S.dep ? " selected" : ""}>${esc(d)}</option>`).join("")}</select></label>
           <label class="busca">Funcionário<input type="search" id="fQ" placeholder="Nome ou matrícula…" value="${esc(S.q)}"></label>
-          <label>Limite de hora extra (h/mês)<input type="number" id="fLim" min="0" step="1" value="${S.limiteHE}"></label>
+          <label>Limite de hora extra (h/mês)<input type="number" id="fLim" min="0" step="1" value="${S.limiteHE}"></label>`}
         </div>
         ${S.erro ? `<div class="msg err">${esc(S.erro)}</div>` : ""}
         ${S.carregando ? `<div class="msg info">Carregando o ponto…</div>` : ""}
-        ${semDados ? `<div class="msg info">Ainda não há dados de ponto. Clique em <b>Atualizar agora</b> para buscar no Ahgora.</div>` : ""}
-        ${S.sync && S.sync.status === "parcial" && S.sync.mensagem ? `<div class="msg warn">${esc(S.sync.mensagem)}</div>` : ""}
-        ${c ? `
+        ${semDados ? (ADMIN ? `<div class="msg info">Ainda não há dados de ponto. Clique em <b>Atualizar o mês inteiro</b> para buscar no Ahgora.</div>`
+          : `<div class="msg info">Seu usuário ainda não está ligado ao seu cadastro no ponto. Peça ao administrador para fazer o vínculo em <b>Controle de ponto → Vínculos e alertas</b>.</div>`) : ""}
+        ${ADMIN && S.sync && S.sync.status === "parcial" && S.sync.mensagem ? `<div class="msg warn">${esc(S.sync.mensagem)}</div>` : ""}
+        ${c && simples ? abaFunc(c) : ""}
+        ${c && !simples ? `
         <div class="kpis">
           <div class="kpi"><div class="l">Funcionários ativos</div><div class="v">${fmtInt(c.ativos.length)}</div><div class="s">${S.dep ? esc(S.dep) : "todos os departamentos"}</div></div>
           <div class="kpi ${pct >= 90 ? "ok" : ""}"><div class="l">Bateram ${ehHoje ? "hoje" : "em " + dataBR(S.dia).slice(0, 5)}</div><div class="v">${fmtInt(c.ativosQueBateram)} <small>de ${fmtInt(c.ativos.length)} · ${pct}%</small></div><div class="s">${c.doDia.length} batida(s) no dia</div></div>
@@ -287,24 +366,39 @@
         <h2 class="sec">Funcionários que bateram ponto por dia <small>(toque num dia para ver o detalhe)</small></h2>
         ${grafico(c)}
         <div class="abas" role="tablist">
-          ${[["dia", "Quem bateu e quem não bateu", ""], ["batidas", "Dia e hora das batidas", c.doDia.length], ["he", "Hora extra", c.excesso.length ? c.excesso.length + " em excesso" : c.comHE.length], ["neg", "Horas negativas", c.negativos.length], ["ocorr", "Faltas e atrasos", c.ocorr.length]]
+          ${[["dia", "Quem bateu e quem não bateu", ""], ["batidas", "Dia e hora das batidas", c.doDia.length], ["func", "Ponto diário por funcionário", ""], ["he", "Hora extra", c.excesso.length ? c.excesso.length + " em excesso" : c.comHE.length], ["neg", "Horas negativas", c.negativos.length], ["ocorr", "Faltas e atrasos", c.ocorr.length], ...(ADMIN ? [["cfg", "Vínculos e alertas", ""]] : [])]
             .map(([k, n, q]) => `<button type="button" role="tab" aria-selected="${S.aba === k}" data-aba="${k}" class="${S.aba === k ? "on" : ""}">${n}${q !== "" ? ` <em>(${q})</em>` : ""}</button>`).join("")}
         </div>
-        ${{ dia: abaDia, batidas: abaBatidas, he: abaHE, neg: abaNeg, ocorr: abaOcorr }[S.aba](c)}
+        ${({ dia: abaDia, batidas: abaBatidas, func: abaFunc, he: abaHE, neg: abaNeg, ocorr: abaOcorr, cfg: abaCfg }[S.aba] || abaDia)(c)}
         ${!c.temTotais ? `<p class="nota">O Ahgora ainda não devolveu totais apurados para este mês; hora extra, horas negativas e faltas ficam vazias.</p>` : ""}` : ""}
       </div>
     </div>`;
 
     if (Mix.bindTopbar) Mix.bindTopbar(p);
-    el("btnSync").onclick = sincronizar;
+    const on = (id, ev, fn) => { const x = el(id); if (x) x[ev] = fn; };
+    on("btnSync", "onclick", () => sincronizar(mesAtual ? "rapido" : "completo"));
+    on("btnSync2", "onclick", () => sincronizar("completo"));
+    on("fFunc", "onchange", (e) => { S.funcSel = e.target.value; render(); });
+    on("cSalvar", "onclick", async () => {
+      const ativos = el("cAtivo").value === "1", tol = Math.max(0, Math.min(240, Number(el("cTol").value) || 0));
+      const { error } = await sb.rpc("ponto_config_gravar", { p_alertas_ativos: ativos, p_tolerancia_min: tol });
+      if (error) { S.erro = "Não foi possível salvar: " + error.message; } else { S.cfg = { alertas_ativos: ativos, tolerancia_min: tol }; S.erro = ""; if (Mix.toast) Mix.toast("Configuração salva"); }
+      render();
+    });
+    on("cAuto", "onclick", () => {
+      const ativos = S.func.filter((f) => f.ativo && f.matricula), usados = new Set(S.usuarios.map((u) => u.ponto_matricula).filter(Boolean)), pares = [];
+      for (const u of S.usuarios) { if (u.ponto_matricula) continue; const fs = ativos.filter((f) => semAcento(f.nome) === semAcento(u.nome) && !usados.has(f.matricula)); if (fs.length === 1) { pares.push([u.id, fs[0].matricula]); usados.add(fs[0].matricula); } }
+      vincular(pares);
+    });
+    root.querySelectorAll("[data-vinc]").forEach((x) => x.onchange = () => vincular([[x.dataset.vinc, x.value]]));
     el("fMes").onchange = (e) => { if (e.target.value) { S.mes = e.target.value; carregar(); } };
-    el("fDia").onchange = (e) => { if (e.target.value && e.target.value.slice(0, 7) === S.mes) { S.dia = e.target.value; render(); } };
-    el("fDep").onchange = (e) => { S.dep = e.target.value; render(); };
-    el("fQ").oninput = (e) => { S.q = e.target.value; render(); };
-    el("fLim").onchange = (e) => { S.limiteHE = Math.max(0, Number(e.target.value) || 0); LS.set("mix.ponto.limiteHE", String(S.limiteHE)); render(); };
+    on("fDia", "onchange", (e) => { if (e.target.value && e.target.value.slice(0, 7) === S.mes) { S.dia = e.target.value; render(); } });
+    on("fDep", "onchange", (e) => { S.dep = e.target.value; render(); });
+    on("fQ", "oninput", (e) => { S.q = e.target.value; render(); });
+    on("fLim", "onchange", (e) => { S.limiteHE = Math.max(0, Number(e.target.value) || 0); LS.set("mix.ponto.limiteHE", String(S.limiteHE)); render(); });
     root.querySelectorAll("[data-dia]").forEach((b) => b.onclick = () => { S.dia = b.dataset.dia; render(); });
     root.querySelectorAll("[data-aba]").forEach((b) => b.onclick = () => { S.aba = b.dataset.aba; render(); });
-    if (foco === "fQ") { const i = el("fQ"); i.focus(); try { i.setSelectionRange(pos, pos); } catch (_) {} }
+    if (foco === "fQ" && el("fQ")) { const i = el("fQ"); i.focus(); try { i.setSelectionRange(pos, pos); } catch (_) {} }
   }
 
   carregar();

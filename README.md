@@ -128,14 +128,42 @@ A senha do Oracle é criptografada no navegador com a chave pública do agente, 
 
 ## Controle de ponto (TOTVS RH Ponto / Ahgora)
 
-A tela **Controle de ponto** (menu **Gestão**, só para o administrador) mostra as batidas do dia com data e hora, quem bateu e quem não bateu, indicadores do mês, funcionários por dia, hora extra (com alerta de excesso), horas negativas e faltas/atrasos.
+A tela **Controle de ponto** mostra as batidas do dia com data e hora, quem bateu e quem não bateu, indicadores do mês, funcionários por dia, o ponto diário de cada funcionário, hora extra (com alerta de excesso), horas negativas e faltas/atrasos.
+
+| Perfil | O que vê |
+|---|---|
+| **Administrador** | Todos os funcionários, a aba **Vínculos e alertas** e os botões de atualização |
+| **Supervisor** | O próprio ponto e o dos vendedores da sua equipe (tela **Meu ponto**) |
+| **Demais usuários** | Só o próprio ponto, dia a dia |
+
+A restrição é feita no banco (RLS). Para um usuário enxergar o próprio ponto, o administrador liga o usuário ao cadastro do Ahgora em **Controle de ponto → Vínculos e alertas**.
 
 Os dados vêm do webservice SOAP do Ahgora. A chave SOAP fica guardada como **segredo** da Edge Function no Supabase; ela não aparece no site nem neste repositório.
 
-1. Execute `schema_ponto.sql` no SQL Editor do Supabase (uma vez).
-2. Em **Edge Functions**, crie a função `ponto-sync` com o conteúdo de `supabase/functions/ponto-sync/index.ts` (pelo painel, ou `supabase functions deploy ponto-sync`).
+1. Execute `schema_ponto.sql` no SQL Editor do Supabase (pode ser executado de novo a cada versão).
+2. Em **Edge Functions**, crie a função `ponto-sync` com o conteúdo de `supabase/functions/ponto-sync/index.ts` e desligue **Verify JWT with legacy secret** (a função confere o administrador no próprio código).
 3. Em **Edge Functions → Secrets**, cadastre `AHGORA_SOAP_KEY` com a chave SOAP do Pontoweb (Configurações → Web Service).
-4. Abra **Controle de ponto** e clique em **Atualizar agora**. A atualização busca o mês escolhido na tela.
-5. Opcional: para atualizar sozinho a cada 15 minutos, cadastre também o segredo `PONTO_CRON_SECRET` e use o agendamento comentado no fim do `schema_ponto.sql`.
+
+### Atualização automática
+
+O `schema_ponto.sql` agenda três tarefas (pg_cron + pg_net), das 5h às 21h:
+
+| Tarefa | Frequência | O que faz |
+|---|---|---|
+| `ponto-rapido` | a cada 10 min | funcionários, batidas de hoje e alertas |
+| `ponto-completo` | a cada hora | mês inteiro, totais por funcionário e afastamentos |
+| `ponto-escala` | a cada 10 min | escala do mês, aos poucos (o Ahgora leva ~2 s por funcionário); não faz nada quando já está em dia |
+
+O botão **Atualizar agora** faz o mesmo que a tarefa rápida; **Atualizar o mês inteiro**, o mesmo que a completa.
+
+### Alerta de quem não bateu o ponto
+
+Depois do horário habitual de entrada mais a tolerância (15 min por padrão, ajustável na tela), quem ainda não bateu gera um aviso na aba **Avisos** para o próprio funcionário, para o supervisor dele e para os administradores (estes recebem um aviso por rodada, com os nomes).
+
+- O Ahgora informa a escala e a jornada de cada dia, mas não o horário. O horário habitual de cada jornada é a mediana da primeira batida dos últimos 45 dias.
+- Jornadas em que menos de 60% das pessoas batem ponto são tratadas como folga.
+- Quem está afastado (férias, atestado, dispensa de marcação) não gera aviso.
+- O turno noturno (entrada antes das 4h) fica fora do alerta.
+- Se mais da metade de quem já deveria ter entrado está sem batida, a rodada não avisa ninguém (feriado ou falha na leitura do relógio).
 
 Se a chave SOAP for trocada no Pontoweb, basta atualizar o segredo `AHGORA_SOAP_KEY`.

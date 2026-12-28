@@ -269,7 +269,8 @@
     ["clientes.html", "🏪", "Clientes", "Carteira com venda dos últimos meses"],
     ["roteiro.html?tipo=vendedor", "🧭", "Roteiro vendedor", "Visitas planejadas por vendedor"],
     ["roteiro.html", "🗂️", "Roteiro promotor", "Lojas e frequência do promotor"],
-    ["metas.html", "📈", "Metas", "Meta do mês por cliente e por vendedor"]
+    ["metas.html", "📈", "Metas", "Meta do mês por cliente e por vendedor"],
+    ["ponto.html", "⏱️", P.role === "admin" ? "Controle de ponto" : "Meu ponto", P.role === "admin" ? "Batidas do dia, quem não bateu, hora extra e horas negativas" : "Suas batidas de ponto, dia a dia"]
   ];
   const nomePagina = (pg) => (PAGINAS.find((x) => x[0] === pg) || (pg.startsWith("admin.html") ? [0, "⚙️", "Administração"] : pg.startsWith("ponto.html") ? [0, "⏱️", "Controle de ponto"] : [0, "📄", pg]))[2];
   const ROTAS_CAMPO = [
@@ -301,7 +302,7 @@
       <div class="grp">Consultas e relatórios</div>
       ${PAGINAS.map(([pg, i, n]) => link("#pg/" + pg, i, n, on("pg/" + pg))).join("")}
       ${canhotos}
-      ${P.role === "admin" ? `<div class="grp">Gestão</div>${link("#pg/ponto.html", "⏱️", "Controle de ponto", S.rota.startsWith("pg/ponto.html") ? "on" : "")}${link("#pg/admin.html", "⚙️", "Administração", S.rota.startsWith("pg/admin.html") ? "on" : "")}` : ""}
+      ${P.role === "admin" ? `<div class="grp">Gestão</div>${link("#pg/admin.html", "⚙️", "Administração", S.rota.startsWith("pg/admin.html") ? "on" : "")}` : ""}
       <div class="side-fim">
         ${link("baixar.html", "📲", "Baixar app Android", "", 'target="_blank" rel="noopener"')}
         <a href="#" id="sSenha"><span class="i">🔑</span><span>Trocar senha</span></a>
@@ -360,7 +361,7 @@
   // ------------------------------------------------------------------ TELAS DO SITE DENTRO DO APP
   function telaPagina(t, pg) {
     const base = pg.split("?")[0];
-    if ((base === "admin.html" || base === "ponto.html") && P.role !== "admin") { t.innerHTML = `<div class="vazio">Disponível só para o administrador.</div>`; return; }
+    if (base === "admin.html" && P.role !== "admin") { t.innerHTML = `<div class="vazio">Disponível só para o administrador.</div>`; return; }
     const src = pg + (pg.includes("?") ? "&" : "?") + "embed=1";
     const solo = pg + (pg.includes("?") ? "&" : "?") + "solo=1";
     t.innerHTML = `<div class="pg-bar"><b>${esc(nomePagina(pg))}</b><a href="${esc(solo)}" target="_blank" rel="noopener">abrir em tela cheia ↗</a></div>
@@ -564,7 +565,7 @@
         .map(([r, i, n, d]) => `<div class="it" data-go="${r}"><div class="st">${i}</div><div class="bd"><div class="t">${n}</div><div class="d">${d}</div></div><div class="rt">›</div></div>`).join("")}
       <div class="ap-h" style="margin:14px 12px 6px">Consultas e relatórios</div>
       ${PAGINAS.map(([pg, i, n, d]) => `<a class="it" href="#pg/${pg}"><div class="st">${i}</div><div class="bd"><div class="t">${n}</div><div class="d">${d}</div></div><div class="rt">›</div></a>`).join("")}
-      ${P.role === "admin" ? `<a class="it" href="#pg/ponto.html"><div class="st">⏱️</div><div class="bd"><div class="t">Controle de ponto</div><div class="d">Batidas do dia, quem não bateu, hora extra e horas negativas</div></div><div class="rt">›</div></a><a class="it" href="#pg/admin.html"><div class="st">⚙️</div><div class="bd"><div class="t">Administração</div><div class="d">Usuários, integração Winthor e Fusion</div></div><div class="rt">›</div></a>` : ""}
+      ${P.role === "admin" ? `<a class="it" href="#pg/admin.html"><div class="st">⚙️</div><div class="bd"><div class="t">Administração</div><div class="d">Usuários, integração Winthor e Fusion</div></div><div class="rt">›</div></a>` : ""}
       <div class="ap-h" style="margin:14px 12px 6px">Aparelho</div>
       <div class="it" id="mPush"><div class="st">📲</div><div class="bd"><div class="t">Ativar notificações</div><div class="d">${LS.get("mc.push", false) ? "Ativadas neste aparelho ✔" : "Receba entregas, promotor e resumos do dia"}</div></div></div>
       <div class="it" id="mGps"><div class="st">📍</div><div class="bd"><div class="t">Presença automática</div><div class="d">${G.watch != null ? "Ligada ✔ — deixe o app aberto na rota" : "Desligada — toque para ativar"}</div></div></div>
@@ -1970,7 +1971,7 @@
 
   function telaAvisos(t) {
     prepararTelegram();
-    t.innerHTML = `${blocoTelegram()}${blocoLembretes()}${lembretes().length ? `<div class="ap-h">🔔 Avisos</div>` : ""}<div class="lst">${S.notifs.map((n) => `<div class="it" data-n="${n.id}"><div class="st ${n.lida_em ? "" : "warn"}">${{ entrega: "🚚", cobranca: "💳", promotor: "📸", estoque: "⚠️", resumo: "📋", meta: "🎯", agenda: "🗓️", risco: "🚨", fechamento: "🏁", relatorio: "📊" }[n.tipo] || "🔔"}</div>
+    t.innerHTML = `${blocoTelegram()}${blocoLembretes()}${lembretes().length ? `<div class="ap-h">🔔 Avisos</div>` : ""}<div class="lst">${S.notifs.map((n) => `<div class="it" data-n="${n.id}"><div class="st ${n.lida_em ? "" : "warn"}">${{ entrega: "🚚", cobranca: "💳", promotor: "📸", estoque: "⚠️", resumo: "📋", meta: "🎯", agenda: "🗓️", risco: "🚨", fechamento: "🏁", relatorio: "📊", ponto: "⏱️" }[n.tipo] || "🔔"}</div>
       <div class="bd"><div class="t">${esc(n.titulo)}</div><div class="d">${esc((n.corpo || "").split("\n")[0])}</div></div><div class="rt">${new Date(n.criado_em).toLocaleDateString("pt-BR").slice(0, 5)}<br>${hm(n.criado_em)}</div></div>`).join("") || `<div class="vazio">Nenhum aviso ainda.</div>`}</div>
       ${S.notifs.some((n) => !n.lida_em) ? `<p style="text-align:center"><button class="btn ghost sm" id="lerTodos">Marcar todos como lidos</button></p>` : ""}`;
     ligarCliques(t); ligarAcompanhamento(t);
