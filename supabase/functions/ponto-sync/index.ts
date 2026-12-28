@@ -92,7 +92,12 @@ async function lerBatidas(chave, datai, dataf) { // datas em DDMMAAAA
   for (const b of blocos(xb, "DadosBatida")) {
     const pis = campo(b, "PIS"), d = campo(b, "Data"), h = campo(b, "Hora");
     if (!pis || d.length !== 8 || h.length < 4) continue;
-    const linha = { pis, data: `${d.slice(4)}-${d.slice(2, 4)}-${d.slice(0, 2)}`, hora: `${h.slice(0, 2)}:${h.slice(2, 4)}:00`, nsr: campo(b, "NSR") };
+    const lat = parseFloat(campo(b, "Latitude")), lng = parseFloat(campo(b, "Longitude"));
+    const temLocal = Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && (lat !== 0 || lng !== 0);
+    const linha = {
+      pis, data: `${d.slice(4)}-${d.slice(2, 4)}-${d.slice(0, 2)}`, hora: `${h.slice(0, 2)}:${h.slice(2, 4)}:00`, nsr: campo(b, "NSR"),
+      lat: temLocal ? lat : null, lng: temLocal ? lng : null, nrep: campo(b, "NREP") || null,
+    };
     const k = linha.pis + linha.data + linha.hora;
     if (vistas.has(k)) continue; // o relógio às vezes manda a mesma batida duas vezes
     vistas.add(k);
